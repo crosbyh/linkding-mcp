@@ -1,0 +1,34 @@
+# Example deployment. The server must be reachable from the public internet at
+# MCP_BASE_URL for claude.ai to connect (Claude brokers even Desktop connectors
+# through Anthropic's servers).
+services:
+  linkding-mcp:
+    image: ghcr.io/crosbyh/linkding-mcp:latest
+    restart: unless-stopped
+    environment:
+      LINKDING_URL: https://links.example.com
+      LINKDING_API_TOKEN_FILE: /run/secrets/linkding_api_token
+      MCP_BASE_URL: https://linkding-mcp.example.com
+      GITHUB_CLIENT_ID_FILE: /run/secrets/gh_client_id
+      GITHUB_CLIENT_SECRET_FILE: /run/secrets/gh_client_secret
+      ALLOWED_GITHUB_USERS: your-github-username
+      TZ: America/Chicago
+    secrets:
+      - linkding_api_token
+      - gh_client_id
+      - gh_client_secret
+    volumes:
+      - linkding-mcp-data:/data
+    ports:
+      - "8000:8000"
+
+secrets:
+  linkding_api_token:
+    file: ./secrets/linkding_api_token
+  gh_client_id:
+    file: ./secrets/gh_client_id
+  gh_client_secret:
+    file: ./secrets/gh_client_secret
+
+volumes:
+  linkding-mcp-data:

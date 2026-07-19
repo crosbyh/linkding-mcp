@@ -1,0 +1,257 @@
+"""FastMCP server exposing Linkding bookmarks over streamable HTTP.
+
+Configuration is environment-driven; any secret can alternatively be supplied
+via a companion <NAME>_FILE variable pointing at a file (Docker secrets).
+
+Linkding:
+  LINKDING_URL                base URL, e.g. https://links.example.com  (required)
+  LINKDING_API_TOKEN[_FILE]   API token from Settings > Integrations     (required)
+
+Connector auth (omit all to run unauthenticated — local testing only):
+  GITHUB_CLIENT_ID[_FILE]      GitHub OAuth App client ID
+  GITHUB_CLIENT_SECRET[_FILE]  GitHub OAuth App client secret
+  MCP_BASE_URL                 public URL of this server
+  ALLOWED_GITHUB_USERS         comma-separated GitHub logins allowed in
+  CONSENT_MODE                 external (default) | true | remember | false
+  ALLOWED_CLIENT_REDIRECT_URIS comma-separated redirect-URI patterns
+                               (default: claude.ai callback + localhost)
+
+HTTP:
+  HOST (0.0.0.0)  PORT (8000)  MCP_PATH (/mcp)
+"""
+
+from __future__ import annotations
+
+import functools
+import logging
+import os
+import sys
+from pathlib import Path
+
+from fastmcp import FastMCP
+from fastmcp.exceptions import ToolError
+
+from .linkding import LinkdingClient, LinkdingError
+
+logger = logging.getLogger("linkding-mcp")
+
+INSTRUCTIONS = """\
+Manage the user's bookmarks in Linkding, including its web archival snapshots.
+
+Conventions:
+- `match` locates a bookmark by numeric id, exact URL, or case-insensitive
+  substring of its title/URL. Ambiguous matches return the candidates — retry
+  with an id.
+- `query` uses Linkding search syntax: plain words match title/description/
+  notes/URL, `#tag` filters by tag, `!unread` / `!untagged` / `!shared` are
+  special filters (e.g. "docker #homelab !unread").
+- Adding a URL that is already bookmarked UPDATES the existing bookmark
+  (Linkding upserts by URL); the result flags this with `updated_existing`.
+- Omitting title/description on add lets Linkding scrape them from the page.
+- `tags` is a comma-separated list; on edit it REPLACES all tags ("" clears).
+- Archiving hides a bookmark from the active list but keeps it (reversible);
+  deleting is irreversible — confirm with the user before calling
+  delete_bookmark with confirm=true, unless they explicitly asked to delete.
+- Snapshots are Linkding's archival copies of a page: local HTML snapshots
+  (assets) plus an Internet Archive link when available.
+"""
+
+
+def env_or_file(name: str) -> str | None:
+    value = os.environ.get(name)
+    if value:
+        return value
+    path = os.environ.get(f"{name}_FILE")
+    if path:
+        return Path(path).read_text().strip()
+    return None
+
+
+def _fail(msg: str):
+    print(f"error: {msg}", file=sys.stderr)
+    raise SystemExit(1)
+
+
+def build_client() -> LinkdingClient:
+    url = os.environ.get("LINKDING_URL") or _fail(
+        "LINKDING_URL is required (e.g. https://links.example.com)")
+    token = env_or_file("LINKDING_API_TOKEN") or _fail(
+        "LINKDING_API_TOKEN (or LINKDING_API_TOKEN_FILE) is required — find it in "
+        "Linkding under Settings > Integrations > REST API"
+    )
+    return LinkdingClient(url, token)
+
+
+def _github_user_allowlist(allowed: set[str]):
+    """AuthCheck: only the listed GitHub logins may call anything."""
+    def check(ctx) -> bool:
+        token = ctx.token
+        if token is None:
+            return False
+        login = ((getattr(token, "claims", None) or {}).get("login") or "").lower()
+        if login in allowed:
+            return True
+        logger.warning("denied authenticated GitHub user %r (not in allowlist)", login)
+        return False
+    return check
+
+
+def build_auth():
+    """Return (auth_provider, middleware) from env; (None, []) means unauthenticated."""
+    client_id = env_or_file("GITHUB_CLIENT_ID")
+    client_secret = env_or_file("GITHUB_CLIENT_SECRET")
+    if not client_id and not client_secret:
+        logger.warning(
+            "running UNAUTHENTICATED — anyone who can reach this server can read and "
+            "write your bookmarks. Only use this for local testing; set GITHUB_CLIENT_ID / "
+            "GITHUB_CLIENT_SECRET / MCP_BASE_URL / ALLOWED_GITHUB_USERS for real deployments."
+        )
+        return None, []
+    if not (client_id and client_secret):
+        _fail("GITHUB_CLIENT_ID and GITHUB_CLIENT_SECRET must both be set (or neither)")
+    base_url = os.environ.get("MCP_BASE_URL") or _fail(
+        "MCP_BASE_URL is required when auth is enabled (the public https:// URL of this server)"
+    )
+    allowed = {u.strip().lower() for u in os.environ.get("ALLOWED_GITHUB_USERS", "").split(",")
+               if u.strip()}
+    if not allowed:
+        _fail("ALLOWED_GITHUB_USERS is required when auth is enabled — otherwise ANY "
+              "GitHub account could access your bookmarks")
+
+    consent_raw = os.environ.get("CONSENT_MODE", "external").lower()
+    if consent_raw not in ("true", "false", "remember", "external"):
+        _fail("CONSENT_MODE must be one of: external, true, remember, false")
+    consent = {"true": True, "false": False}.get(consent_raw, consent_raw)
+
+    redirect_uris = [u.strip() for u in os.environ.get(
+        "ALLOWED_CLIENT_REDIRECT_URIS",
+        "https://claude.ai/api/mcp/auth_callback,http://localhost:*,http://127.0.0.1:*",
+    ).split(",") if u.strip()]
+
+    from fastmcp.server.auth.providers.github import GitHubProvider
+    from fastmcp.server.middleware import AuthMiddleware
+
+    provider = GitHubProvider(client_id=client_id, client_secret=client_secret,
+                              base_url=base_url,
+                              require_authorization_consent=consent,
+                              allowed_client_redirect_uris=redirect_uris)
+    return provider, [AuthMiddleware(auth=_github_user_allowlist(allowed))]
+
+
+def _ld_errors(fn):
+    """Translate LinkdingError into ToolError so the model sees the message."""
+    @functools.wraps(fn)
+    def wrapper(*args, **kwargs):
+        try:
+            return fn(*args, **kwargs)
+        except LinkdingError as e:
+            raise ToolError(str(e)) from e
+    return wrapper
+
+
+def create_server(client: LinkdingClient | None = None) -> FastMCP:
+    client = client or build_client()
+    auth, middleware = build_auth()
+    mcp = FastMCP("Linkding", instructions=INSTRUCTIONS,
+                  auth=auth, middleware=middleware)
+
+    @mcp.tool
+    @_ld_errors
+    def list_bookmarks(query: str | None = None, limit: int = 20,
+                       archived: bool = False) -> dict:
+        """Search/list bookmarks, newest first. `query` uses Linkding syntax: words,
+        `#tag`, `!unread`, `!untagged`, `!shared`. `archived=true` searches the
+        archive instead. Reuse the returned id values as `match` in other tools."""
+        if not 1 <= limit <= 100:
+            raise ToolError("limit must be 1-100")
+        return client.list_bookmarks(query, limit, archived)
+
+    @mcp.tool
+    @_ld_errors
+    def get_bookmark(match: str) -> dict:
+        """Full detail for one bookmark, including notes and archive URL."""
+        return client.get_bookmark(match)
+
+    @mcp.tool
+    @_ld_errors
+    def check_url(url: str) -> dict:
+        """Is this URL already bookmarked? Also returns the page's scraped
+        title/description — useful before adding."""
+        return client.check_url(url)
+
+    @mcp.tool
+    @_ld_errors
+    def add_bookmark(url: str, title: str | None = None, description: str | None = None,
+                     notes: str | None = None, tags: str | None = None,
+                     unread: bool = False, shared: bool = False) -> dict:
+        """Bookmark a URL. Omitted title/description are scraped from the page.
+        `tags`: comma-separated. If the URL is already bookmarked this UPDATES it
+        (result has updated_existing=true)."""
+        return client.add_bookmark(url, title, description, notes, tags, unread, shared)
+
+    @mcp.tool
+    @_ld_errors
+    def edit_bookmark(match: str, url: str | None = None, title: str | None = None,
+                      description: str | None = None, notes: str | None = None,
+                      tags: str | None = None, unread: bool | None = None,
+                      shared: bool | None = None) -> dict:
+        """Edit a bookmark. Only provided fields change. `tags` REPLACES all tags
+        ("" clears); clearing text fields: description="", notes="". Returns the
+        updated bookmark."""
+        return client.edit_bookmark(match, url, title, description, notes, tags,
+                                    unread, shared)
+
+    @mcp.tool
+    @_ld_errors
+    def archive_bookmark(match: str) -> dict:
+        """Move a bookmark to the archive (hidden from the active list, reversible)."""
+        return client.archive_bookmark(match)
+
+    @mcp.tool
+    @_ld_errors
+    def unarchive_bookmark(match: str) -> dict:
+        """Restore an archived bookmark to the active list."""
+        return client.unarchive_bookmark(match)
+
+    @mcp.tool
+    @_ld_errors
+    def delete_bookmark(match: str, confirm: bool = False) -> dict:
+        """Delete a bookmark permanently. Irreversible — confirm with the user first,
+        then call again with confirm=true. (Consider archive_bookmark instead.)"""
+        if not confirm:
+            target = client.get_bookmark(match)
+            raise ToolError(
+                f"Refusing to delete {target['title']!r} [{target['id']}] without "
+                "confirmation. Ask the user, then retry with confirm=true."
+            )
+        return client.delete_bookmark(match)
+
+    @mcp.tool
+    @_ld_errors
+    def list_tags() -> dict:
+        """Show all tags. Filter bookmarks by tag with query `#tag`."""
+        return client.list_tags()
+
+    @mcp.tool
+    @_ld_errors
+    def list_snapshots(match: str) -> dict:
+        """Archival snapshots for a bookmark: local HTML snapshots (assets) and the
+        Internet Archive URL when available."""
+        return client.list_snapshots(match)
+
+    return mcp
+
+
+def main():
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
+    server = create_server()
+    server.run(
+        transport="http",
+        host=os.environ.get("HOST", "0.0.0.0"),
+        port=int(os.environ.get("PORT", "8000")),
+        path=os.environ.get("MCP_PATH", "/mcp"),
+    )
+
+
+if __name__ == "__main__":
+    main()

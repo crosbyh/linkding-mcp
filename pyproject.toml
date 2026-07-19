@@ -1,0 +1,30 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "linkding-mcp"
+version = "0.1.0"
+description = "MCP server for Linkding bookmarks and web archival, usable as a claude.ai custom connector"
+readme = "README.md"
+license = "MIT"
+authors = [{ name = "Crosby Hayton" }]
+requires-python = ">=3.11"
+dependencies = ["fastmcp>=3.4,<4", "tzdata"]
+keywords = ["mcp", "linkding", "bookmarks", "claude"]
+
+[project.scripts]
+linkding-mcp = "linkding_mcp.server:main"
+
+[project.urls]
+Homepage = "https://github.com/crosbyh/linkding-mcp"
+
+[dependency-groups]
+dev = ["pytest>=8", "pytest-asyncio>=0.24"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/linkding_mcp"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
