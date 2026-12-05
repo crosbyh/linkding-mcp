@@ -1,7 +1,7 @@
 import pytest
 
 from linkding_mcp.linkding import LinkdingClient
-from linkding_mcp.server import _github_user_allowlist, create_server
+from linkding_mcp.server import _access_check, create_server
 
 
 class DummyToken:
@@ -10,12 +10,13 @@ class DummyToken:
 
 
 class Ctx:
-    def __init__(self, token):
+    def __init__(self, token, tags=()):
         self.token = token
+        self.component = type("Tool", (), {"tags": set(tags)})()
 
 
 def test_allowlist_check():
-    check = _github_user_allowlist({"crosbyh"})
+    check = _access_check({"crosbyh"})
     assert check(Ctx(DummyToken("crosbyh")))
     assert not check(Ctx(DummyToken("mallory")))
     assert not check(Ctx(None))
@@ -23,7 +24,8 @@ def test_allowlist_check():
 
 @pytest.fixture
 def server(monkeypatch):
-    for var in ("GITHUB_CLIENT_ID", "GITHUB_CLIENT_SECRET", "MCP_BASE_URL"):
+    for var in ("GITHUB_CLIENT_ID", "GITHUB_CLIENT_SECRET", "MCP_BASE_URL",
+                "PROPOSER_TOKEN", "PROPOSER_TOKEN_FILE"):
         monkeypatch.delenv(var, raising=False)
     return create_server(LinkdingClient("https://links.example.com", "tk_test"))
 

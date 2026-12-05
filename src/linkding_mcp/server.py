@@ -16,6 +16,10 @@ Connector auth (omit all to run unauthenticated — local testing only):
   ALLOWED_CLIENT_REDIRECT_URIS comma-separated redirect-URI patterns
                                (default: claude.ai callback + localhost)
 
+Review agent (proposer role, see docs/adr/0001):
+  PROPOSER_TOKEN[_FILE]        static bearer token for the review agent; it may
+                               only read and call propose_changes
+
 HTTP:
   HOST (0.0.0.0)  PORT (8000)  MCP_PATH (/mcp)
 
@@ -27,6 +31,7 @@ Storage:
 from __future__ import annotations
 
 import functools
+import hmac
 import logging
 import os
 import sys
@@ -34,6 +39,7 @@ from pathlib import Path
 
 from fastmcp import FastMCP
 from fastmcp.exceptions import ToolError
+from fastmcp.server.auth import AccessToken, TokenVerifier
 
 from .linkding import LinkdingClient, LinkdingError, load_tagging_rules, parse_tags
 from .proposals import ProposalError, ProposalStore
@@ -87,31 +93,56 @@ def build_client() -> LinkdingClient:
     return LinkdingClient(url, token)
 
 
-def _github_user_allowlist(allowed: set[str]):
-    """AuthCheck: only the listed GitHub logins may call anything."""
+# Tools a proposer may call carry this tag; every other tool is approver-only,
+# so a new tool is safe by default. See docs/adr/0001.
+PROPOSER = "proposer"
+PROPOSER_CLIENT_ID = "linkding-proposer"
+MIN_PROPOSER_TOKEN_LEN = 32
+
+
+class ProposerTokenVerifier(TokenVerifier):
+    """Accepts exactly one static bearer token and marks it as the proposer."""
+
+    def __init__(self, token: str, **kwargs):
+        super().__init__(**kwargs)
+        self._token = token.encode()
+
+    async def verify_token(self, token: str) -> AccessToken | None:
+        if hmac.compare_digest(token.encode(), self._token):
+            return AccessToken(token=token, client_id=PROPOSER_CLIENT_ID, scopes=[],
+                               claims={"role": PROPOSER})
+        return None
+
+
+def is_proposer(token) -> bool:
+    return (token is not None
+            and getattr(token, "client_id", None) == PROPOSER_CLIENT_ID
+            and (getattr(token, "claims", None) or {}).get("role") == PROPOSER)
+
+
+def _access_check(allowed_logins: set[str]):
+    """AuthCheck: the proposer may use proposer-tagged tools; an allowlisted
+    GitHub login (the approver) may use everything; nobody else gets anything."""
     def check(ctx) -> bool:
         token = ctx.token
         if token is None:
             return False
+        if is_proposer(token):
+            return PROPOSER in ctx.component.tags
         login = ((getattr(token, "claims", None) or {}).get("login") or "").lower()
-        if login in allowed:
+        if login in allowed_logins:
             return True
         logger.warning("denied authenticated GitHub user %r (not in allowlist)", login)
         return False
     return check
 
 
-def build_auth():
-    """Return (auth_provider, middleware) from env; (None, []) means unauthenticated."""
+def _github_provider():
+    """(GitHubProvider, allowed logins) from env, or (None, set()) when unset."""
     client_id = env_or_file("GITHUB_CLIENT_ID")
     client_secret = env_or_file("GITHUB_CLIENT_SECRET")
     if not client_id and not client_secret:
-        logger.warning(
-            "running UNAUTHENTICATED — anyone who can reach this server can read and "
-            "write your bookmarks. Only use this for local testing; set GITHUB_CLIENT_ID / "
-            "GITHUB_CLIENT_SECRET / MCP_BASE_URL / ALLOWED_GITHUB_USERS for real deployments."
-        )
-        return None, []
+        return None, set()
     if not (client_id and client_secret):
         _fail("GITHUB_CLIENT_ID and GITHUB_CLIENT_SECRET must both be set (or neither)")
     base_url = os.environ.get("MCP_BASE_URL") or _fail(
@@ -134,13 +165,44 @@ def build_auth():
     ).split(",") if u.strip()]
 
     from fastmcp.server.auth.providers.github import GitHubProvider
-    from fastmcp.server.middleware import AuthMiddleware
 
     provider = GitHubProvider(client_id=client_id, client_secret=client_secret,
                               base_url=base_url,
                               require_authorization_consent=consent,
                               allowed_client_redirect_uris=redirect_uris)
-    return provider, [AuthMiddleware(auth=_github_user_allowlist(allowed))]
+    return provider, allowed
+
+
+def build_auth():
+    """Return (auth_provider, middleware) from env; (None, []) means unauthenticated."""
+    github, allowed = _github_provider()
+    proposer_token = env_or_file("PROPOSER_TOKEN")
+    if proposer_token and len(proposer_token) < MIN_PROPOSER_TOKEN_LEN:
+        _fail(f"PROPOSER_TOKEN must be at least {MIN_PROPOSER_TOKEN_LEN} characters "
+              "(e.g. `openssl rand -hex 32`)")
+
+    if github is None and not proposer_token:
+        logger.warning(
+            "running UNAUTHENTICATED — anyone who can reach this server can read and "
+            "write your bookmarks. Only use this for local testing; set GITHUB_CLIENT_ID / "
+            "GITHUB_CLIENT_SECRET / MCP_BASE_URL / ALLOWED_GITHUB_USERS for real deployments."
+        )
+        return None, []
+
+    from fastmcp.server.auth import MultiAuth
+    from fastmcp.server.middleware import AuthMiddleware
+
+    if github and proposer_token:
+        auth = MultiAuth(server=github,
+                         verifiers=[ProposerTokenVerifier(proposer_token,
+                                                          base_url=github.base_url)])
+    elif github:
+        auth = github
+    else:
+        logger.warning("only PROPOSER_TOKEN is set — the review agent can connect, but "
+                       "no approver can (set the GITHUB_* variables for that)")
+        auth = ProposerTokenVerifier(proposer_token)
+    return auth, [AuthMiddleware(auth=_access_check(allowed))]
 
 
 def _ld_errors(fn):
@@ -162,7 +224,7 @@ def create_server(client: LinkdingClient | None = None,
     mcp = FastMCP("Linkding", instructions=INSTRUCTIONS,
                   auth=auth, middleware=middleware)
 
-    @mcp.tool
+    @mcp.tool(tags={PROPOSER})
     @_ld_errors
     def list_bookmarks(query: str | None = None, limit: int = 20,
                        archived: bool = False) -> dict:
@@ -173,13 +235,13 @@ def create_server(client: LinkdingClient | None = None,
             raise ToolError("limit must be 1-100")
         return client.list_bookmarks(query, limit, archived)
 
-    @mcp.tool
+    @mcp.tool(tags={PROPOSER})
     @_ld_errors
     def get_bookmark(match: str) -> dict:
         """Full detail for one bookmark, including notes and archive URL."""
         return client.get_bookmark(match)
 
-    @mcp.tool
+    @mcp.tool(tags={PROPOSER})
     @_ld_errors
     def check_url(url: str) -> dict:
         """Is this URL already bookmarked? Also returns the page's scraped
@@ -233,7 +295,7 @@ def create_server(client: LinkdingClient | None = None,
             )
         return client.delete_bookmark(match)
 
-    @mcp.tool
+    @mcp.tool(tags={PROPOSER})
     @_ld_errors
     def list_tags() -> dict:
         """Show all tags Linkding knows, including orphaned ones no bookmark uses.
@@ -241,7 +303,7 @@ def create_server(client: LinkdingClient | None = None,
         get_review_guide's taxonomy instead (in-use tags with counts)."""
         return client.list_tags()
 
-    @mcp.tool
+    @mcp.tool(tags={PROPOSER})
     @_ld_errors
     def get_review_guide() -> dict:
         """Read this before reviewing bookmarks or proposing tags, titles or
@@ -257,7 +319,7 @@ def create_server(client: LinkdingClient | None = None,
             },
         }
 
-    @mcp.tool
+    @mcp.tool(tags={PROPOSER})
     @_ld_errors
     def propose_changes(match: str, reason: str, tags: str | list[str] | None = None,
                         title: str | None = None,
@@ -274,7 +336,7 @@ def create_server(client: LinkdingClient | None = None,
         return store.propose(bookmark, client.taxonomy(), reason,
                              tags=parse_tags(tags), title=title, description=description)
 
-    @mcp.tool
+    @mcp.tool(tags={PROPOSER})
     @_ld_errors
     def list_snapshots(match: str) -> dict:
         """Archival snapshots for a bookmark: local HTML snapshots (assets) and the
