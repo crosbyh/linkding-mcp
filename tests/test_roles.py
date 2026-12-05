@@ -16,7 +16,8 @@ from linkding_mcp.server import (
 
 TOKEN = "p" * 40
 PROPOSER_TOOLS = {"list_bookmarks", "get_bookmark", "check_url", "list_tags",
-                  "list_snapshots", "get_review_guide", "propose_changes"}
+                  "list_snapshots", "get_review_guide", "propose_changes",
+                  "next_review_batch", "dismiss_from_queue"}
 AUTH_ENV = ("GITHUB_CLIENT_ID", "GITHUB_CLIENT_SECRET", "MCP_BASE_URL",
             "ALLOWED_GITHUB_USERS", "PROPOSER_TOKEN", "PROPOSER_TOKEN_FILE")
 
