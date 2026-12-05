@@ -35,23 +35,32 @@ with a reason than tagged wrongly.
 
 ## Hermes configuration
 
-`~/.hermes/config.yaml` on the Hermes host:
+The token is the `ldmcp_proposer_token` Docker secret on the dockerhost (a copy
+lives in 1Password, `Agents` vault). On the Hermes host it goes in
+`~/.hermes/.env` as `LINKDING_MCP_TOKEN`, and `~/.hermes/config.yaml` refers to
+it, so the file never holds the secret:
 
 ```yaml
 mcp_servers:
   linkding:
     url: "https://linkding-mcp.armsaw.net/mcp"
     headers:
-      Authorization: "Bearer <PROPOSER_TOKEN>"
+      Authorization: "Bearer ${LINKDING_MCP_TOKEN}"
 ```
 
-The token is the same value as the `ldmcp_proposer_token` Docker secret on the
-dockerhost. Keep it in 1Password (`Agents` vault) rather than in the file where
-Hermes' secret injection allows.
+Check it with `hermes mcp test linkding` (proposer tools only, no edits), then
+`hermes gateway restart` so scheduled jobs see the server.
 
-Schedule the prompt above as a daily Hermes cron job. Its summary is the
-notification: when it says proposals are waiting, open a claude.ai chat with the
-Linkding connector and ask to review pending proposals.
+The job runs the prompt above daily and delivers its summary to the Matrix home
+room; that message is the notification:
+
+```sh
+hermes cron create "every day at 7am" "$(cat linkding-review.prompt.txt)" \
+  --name linkding-review --deliver matrix
+```
+
+When it says proposals are waiting, open a claude.ai chat with the Linkding
+connector. After changing the prompt here, recreate the job.
 
 ## Reviewing proposals (owner, in claude.ai)
 
