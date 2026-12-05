@@ -45,6 +45,16 @@ CREATE TABLE IF NOT EXISTS review_state (
     key   TEXT PRIMARY KEY,
     value TEXT NOT NULL
 );
+-- link checks for the dead tag (linkcheck.py)
+CREATE TABLE IF NOT EXISTS link_checks (
+    id          INTEGER PRIMARY KEY,
+    bookmark_id INTEGER NOT NULL,
+    checked_at  TEXT    NOT NULL,
+    outcome     TEXT    NOT NULL,   -- ok | fail | blocked
+    status      INTEGER,
+    error       TEXT
+);
+CREATE INDEX IF NOT EXISTS link_checks_by_bookmark ON link_checks (bookmark_id, checked_at);
 -- new tags the owner turned down; they can't be proposed again
 CREATE TABLE IF NOT EXISTS rejected_tags (
     tag        TEXT PRIMARY KEY,
@@ -348,6 +358,33 @@ class ProposalStore:
                     or (bid in rejected and rejected[bid] == mod)):
                 out.add(bid)
         return out
+
+    # -- link checks --
+
+    def record_check(self, bookmark_id: int, outcome: str, checked_at: datetime,
+                     status: int | None = None, error: str | None = None) -> None:
+        with self._db() as conn:
+            conn.execute("INSERT INTO link_checks (bookmark_id, checked_at, outcome, status, "
+                         "error) VALUES (?,?,?,?,?)",
+                         (bookmark_id, checked_at.astimezone(timezone.utc).isoformat(),
+                          outcome, status, error))
+
+    def last_checked(self) -> dict[int, str]:
+        """{bookmark_id: ISO time of its latest check}."""
+        with self._db() as conn:
+            return {r[0]: r[1] for r in conn.execute(
+                "SELECT bookmark_id, MAX(checked_at) FROM link_checks GROUP BY bookmark_id")}
+
+    def check_history(self, bookmark_id: int, limit: int = 20) -> list[dict]:
+        """A bookmark's latest checks, oldest first, with datetime checked_at."""
+        with self._db() as conn:
+            rows = conn.execute(
+                "SELECT checked_at, outcome, status, error FROM link_checks "
+                "WHERE bookmark_id=? ORDER BY checked_at DESC LIMIT ?",
+                (bookmark_id, limit)).fetchall()
+        return [{"checked_at": datetime.fromisoformat(r["checked_at"]),
+                 "outcome": r["outcome"], "status": r["status"], "error": r["error"]}
+                for r in reversed(rows)]
 
     @staticmethod
     def _public(row: sqlite3.Row) -> dict:
