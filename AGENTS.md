@@ -2,6 +2,12 @@
 
 MCP server for Linkding bookmarks (FastMCP, Python). See README.md.
 
+- **Pushing to `main` deploys.** CI builds `ghcr.io/crosbyh/linkding-mcp:latest` and
+  Watchtower on the dockerhost pulls it. Do code work on a branch and open a PR.
+- **Bookmark review rules** live in `src/linkding_mcp/tagging_rules.md`, which the
+  server serves to agents. Change the rules there, never in agent prompts.
+- Tests: `uv run pytest -q`.
+
 ## Agent skills
 
 ### Issue tracker
