@@ -62,6 +62,7 @@ testing only.
 | `ALLOWED_GITHUB_USERS` | with auth | Comma-separated GitHub logins allowed in |
 | `CONSENT_MODE` | no | `external` (default), `true`, `remember`, `false` — see below |
 | `ALLOWED_CLIENT_REDIRECT_URIS` | no | Redirect-URI patterns clients may register (default: claude.ai callback + localhost) |
+| `PROPOSER_TOKEN` | no | Static bearer token (≥32 chars) for a review agent. It gets the **proposer** role: read tools and `propose_changes` only (or `PROPOSER_TOKEN_FILE`) |
 | `HOST` / `PORT` / `MCP_PATH` | no | Bind address (`0.0.0.0`), port (`8000`), path (`/mcp`) |
 | `FASTMCP_HOME` | no | OAuth client-registration storage (`/data` in Docker) |
 | `PROPOSALS_DB` | no | Proposal database path (default `$DATA_DIR` or `$FASTMCP_HOME` + `/proposals.db`, i.e. `/data/proposals.db` in Docker) |
