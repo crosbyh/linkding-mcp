@@ -36,7 +36,7 @@ OAuth proxy, restricted to an allowlist of GitHub usernames.
 | `reject_proposals` | Reject proposals; nothing is written |
 | `reject_tag` | Turn down a new tag everywhere; it can't be proposed again |
 
-The review tools work as a pair of roles: a review agent (connecting with `PROPOSER_TOKEN`) can read bookmarks, take items from the review queue and propose changes; only the owner (GitHub login) can approve them. See `docs/adr/0001-approval-enforced-by-identity.md` and the rules in `src/linkding_mcp/tagging_rules.md`.
+The review tools work as a pair of roles: a review agent (connecting with `PROPOSER_TOKEN`) can read bookmarks, take items from the review queue and propose changes; only the owner (GitHub login) can approve them. See `docs/adr/0001-approval-enforced-by-identity.md` and the rules in `src/linkding_mcp/tagging_rules.md`. The scheduled review job, its Hermes config and the approval workflow in chat are in [`docs/review-agent.md`](docs/review-agent.md).
 
 Bookmarks are matched by numeric id, exact URL, or title/URL substring; ambiguous
 matches return candidates so the model can retry with an id. Adding a URL that is
