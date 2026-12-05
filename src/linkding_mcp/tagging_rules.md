@@ -35,7 +35,7 @@ is the single source of truth: change the rules here, not in agent prompts.
 | `software` | A broad first-pass filter. Add it to anything that is a program, app or tool you can install or run, alongside the specific tags. |
 | `articles`, `guides`, `bestof`, `inspiration` | The kind of page. Add whenever it fits: an essay or post (`articles`), a how-to (`guides`), a curated best-of list (`bestof`), something saved for ideas (`inspiration`). |
 | `via-reddit` | Provenance, not topic: set by the workflow that imports Reddit saves. Keep it where present; never add it yourself. A bookmark whose only tag is `via-reddit` counts as untagged. |
-| `dead` | The link no longer loads. Propose it only from repeated failed link checks, never from one failure, and never because of bot protection (403/429/503 challenge pages are not dead). |
+| `dead` | The link no longer loads. Propose it only from repeated failed link checks, never from one failure, and never because of bot protection (refusals, rate limits and challenge pages are not dead). |
 
 ## Titles
 

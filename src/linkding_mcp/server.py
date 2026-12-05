@@ -18,7 +18,7 @@ Connector auth (omit all to run unauthenticated — local testing only):
 
 Review agent (proposer role, see docs/adr/0001):
   PROPOSER_TOKEN[_FILE]        static bearer token for the review agent; it may
-                               only read and call propose_changes
+                               read and propose, never write to Linkding
 
 HTTP:
   HOST (0.0.0.0)  PORT (8000)  MCP_PATH (/mcp)
