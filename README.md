@@ -28,6 +28,7 @@ OAuth proxy, restricted to an allowlist of GitHub usernames.
 | `propose_changes` | Propose tags / title / description for one bookmark; nothing is written until the owner approves |
 | `next_review_batch` | The next bookmarks to review (new, untagged, no description, suspect title), with reasons and queue totals |
 | `dismiss_from_queue` | Leave a bookmark alone; it returns to the queue only if it changes |
+| `fetch_page_info` | A page's real title / description / excerpt, via Reddit or YouTube oEmbed, the live page, Linkding's snapshot or the Internet Archive; flags bot walls |
 | `list_proposals` | Pending (or approved / rejected / stale) proposals as before→after diffs, with a summary of new tags |
 | `approve_proposals` | Apply proposals to Linkding; ones whose bookmark changed since are marked stale |
 | `revise_proposal` | Adjust a pending proposal before approving it |
