@@ -107,10 +107,17 @@ class NoWritesFake(LinkdingClient):
         return {"count": 0, "results": []}
 
 
-@pytest.fixture
-def http_server(monkeypatch, tmp_path):
-    """The real app on a random localhost port, in proposer-only auth mode."""
+@pytest.fixture(params=["proposer-only", "github+proposer"])
+def http_server(request, monkeypatch, tmp_path):
+    """The real app on a random localhost port, in proposer-only auth mode and
+    in production's mode (GitHub OAuth for the approver + proposer token)."""
     monkeypatch.setenv("PROPOSER_TOKEN", TOKEN)
+    if request.param == "github+proposer":
+        monkeypatch.setenv("GITHUB_CLIENT_ID", "cid")
+        monkeypatch.setenv("GITHUB_CLIENT_SECRET", "secret")
+        monkeypatch.setenv("MCP_BASE_URL", "https://mcp.example.com")
+        monkeypatch.setenv("ALLOWED_GITHUB_USERS", "crosbyh")
+        monkeypatch.setenv("FASTMCP_HOME", str(tmp_path))
     fake = NoWritesFake()
     app = create_server(fake, ProposalStore(tmp_path / "p.db")).http_app(path="/mcp")
     sock = socket.socket()
