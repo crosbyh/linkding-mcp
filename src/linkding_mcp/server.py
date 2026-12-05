@@ -44,7 +44,7 @@ from fastmcp.server.auth import AccessToken, TokenVerifier
 
 from .linkding import (LinkdingClient, LinkdingError, NotFoundError, load_tagging_rules,
                        parse_tags)
-from . import page, review
+from . import linkcheck, page, review
 from .proposals import APPROVED, PENDING, STALE, ProposalError, ProposalStore
 
 NEW_SINCE = "new_since"  # review_state key: date_added high-water mark
@@ -238,7 +238,8 @@ def _parse_ts(raw: str | None) -> datetime:
 
 def create_server(client: LinkdingClient | None = None,
                   store: ProposalStore | None = None,
-                  fetch: page.Fetch = page.http_fetch) -> FastMCP:
+                  fetch: page.Fetch = page.http_fetch,
+                  checker: linkcheck.Checker = linkcheck.http_check) -> FastMCP:
     client = client or build_client()
     store = store or ProposalStore()  # opens the DB lazily, on first use
     auth, middleware = build_auth()
@@ -431,6 +432,52 @@ def create_server(client: LinkdingClient | None = None,
                               archive_url=b.get("web_archive_snapshot_url") or None)
         return {"bookmark": {"id": b["id"], "url": b.get("url", ""),
                              "title": review.effective_title(b)}, **info}
+
+    @mcp.tool(tags={PROPOSER})
+    @_ld_errors
+    def check_links(limit: int = 30) -> dict:
+        """Check whether bookmarked links still load, least recently checked
+        first, and keep the `dead` tag honest: two failed checks at least 7 days
+        apart create a proposal adding `dead`; a `dead` bookmark that loads twice
+        in a row gets one removing it. Bot protection (401/403/429/503) never
+        counts as a failure. Takes a few seconds per host; run it once per review."""
+        if not 1 <= limit <= 100:
+            raise ToolError("limit must be 1-100")
+        active = client.all_bookmarks()
+        last = store.last_checked()
+        batch = sorted(active, key=lambda b: (last.get(b["id"], ""), b["id"]))[:limit]
+        results = linkcheck.check_all({b["id"]: b.get("url", "") for b in batch}, checker)
+        now = datetime.now(timezone.utc)
+        for bid, chk in results.items():
+            store.record_check(bid, chk.outcome, now, chk.status, chk.error)
+
+        taxonomy = client.taxonomy()
+        proposed, failures = [], []
+        for b in batch:
+            chk = results[b["id"]]
+            if chk.outcome == linkcheck.FAIL:
+                failures.append({"id": b["id"], "url": b.get("url", ""),
+                                 "status": chk.status, "error": chk.error})
+            tags = list(b.get("tag_names") or [])
+            history = store.check_history(b["id"])
+            action = linkcheck.verdict(history, linkcheck.DEAD_TAG in tags)
+            if action is None:
+                continue
+            if action == "add":
+                target = tags + [linkcheck.DEAD_TAG]
+                reason = f"link failed repeatedly: {linkcheck.describe(history)}"
+            else:
+                target = [t for t in tags if t != linkcheck.DEAD_TAG]
+                reason = f"link loads again: {linkcheck.describe(history)}"
+            try:
+                p = store.propose(b, taxonomy, reason, tags=target)
+                proposed.append({"proposal": p["id"], "id": b["id"], "action": action})
+            except ProposalError:
+                pass  # already has a pending proposal; the next run will retry
+        summary = {o: sum(c.outcome == o for c in results.values())
+                   for o in (linkcheck.OK, linkcheck.FAIL, linkcheck.BLOCKED)}
+        return {"checked": len(results), **summary, "proposed": proposed,
+                "failures": failures}
 
     # -- approver-only: deciding proposals (docs/adr/0001) --
 
