@@ -26,6 +26,8 @@ OAuth proxy, restricted to an allowlist of GitHub usernames.
 | `list_snapshots` | Archival snapshots: local HTML assets + Internet Archive URL |
 | `get_review_guide` | Bookmark review rules + in-use tags with counts |
 | `propose_changes` | Propose tags / title / description for one bookmark; nothing is written until the owner approves |
+| `next_review_batch` | The next bookmarks to review (new, untagged, no description, suspect title), with reasons and queue totals |
+| `dismiss_from_queue` | Leave a bookmark alone; it returns to the queue only if it changes |
 
 Bookmarks are matched by numeric id, exact URL, or title/URL substring; ambiguous
 matches return candidates so the model can retry with an id. Adding a URL that is

@@ -290,11 +290,14 @@ class LinkdingClient:
         if self._taxonomy and now - self._taxonomy[0] < max_age:
             return self._taxonomy[1]
         counts: Counter = Counter()
-        for path in ("/bookmarks/", "/bookmarks/archived/"):
-            for b in self._paged(path):
-                counts.update(b.get("tag_names") or [])
+        for b in self.all_bookmarks() + self.all_bookmarks(archived=True):
+            counts.update(b.get("tag_names") or [])
         self._taxonomy = (now, counts)
         return counts
+
+    def all_bookmarks(self, archived: bool = False) -> list[dict]:
+        """Every active (or archived) bookmark, as raw API dicts."""
+        return self._paged("/bookmarks/archived/" if archived else "/bookmarks/")
 
     def invalidate_taxonomy(self) -> None:
         self._taxonomy = None

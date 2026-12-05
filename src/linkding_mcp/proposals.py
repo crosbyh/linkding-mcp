@@ -41,6 +41,18 @@ CREATE TABLE IF NOT EXISTS proposals (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS one_pending_per_bookmark
     ON proposals (bookmark_id) WHERE status = 'pending';
+CREATE TABLE IF NOT EXISTS review_state (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+-- bookmarks a review looked at and left alone; excluded from the review queue
+-- until the bookmark changes (date_modified differs)
+CREATE TABLE IF NOT EXISTS dismissals (
+    bookmark_id   INTEGER PRIMARY KEY,
+    date_modified TEXT,
+    reason        TEXT NOT NULL,
+    created_at    TEXT NOT NULL
+);
 """
 
 
@@ -169,6 +181,55 @@ class ProposalStore:
             ids = {r[0] for r in conn.execute(
                 "SELECT bookmark_id FROM proposals WHERE status='pending'")}
         return ids
+
+    # -- review queue support --
+
+    def get_state(self, key: str) -> str | None:
+        with self._db() as conn:
+            row = conn.execute("SELECT value FROM review_state WHERE key=?",
+                               (key,)).fetchone()
+        return row["value"] if row else None
+
+    def set_state(self, key: str, value: str) -> None:
+        with self._db() as conn:
+            conn.execute("INSERT INTO review_state (key, value) VALUES (?, ?) "
+                         "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                         (key, value))
+
+    def dismiss(self, bookmark: dict, reason: str) -> dict:
+        """Record that a review left this bookmark alone, as of its current state."""
+        reason = (reason or "").strip()
+        if not reason:
+            raise ProposalError("a reason is required — say why nothing needs changing")
+        with self._db() as conn:
+            conn.execute(
+                "INSERT INTO dismissals (bookmark_id, date_modified, reason, created_at) "
+                "VALUES (?,?,?,?) ON CONFLICT(bookmark_id) DO UPDATE SET "
+                "date_modified=excluded.date_modified, reason=excluded.reason, "
+                "created_at=excluded.created_at",
+                (bookmark["id"], bookmark.get("date_modified"), reason, _now()))
+        return {"id": bookmark["id"], "dismissed": True, "reason": reason}
+
+    def excluded_ids(self, modified: dict[int, str | None]) -> set[int]:
+        """Of the given {bookmark_id: date_modified}, the ids the review queue
+        should skip: a pending proposal, or a dismissal / latest rejected
+        proposal made when the bookmark looked exactly as it does now."""
+        with self._db() as conn:
+            pending = {r[0] for r in conn.execute(
+                "SELECT bookmark_id FROM proposals WHERE status='pending'")}
+            dismissed = {r[0]: r[1] for r in conn.execute(
+                "SELECT bookmark_id, date_modified FROM dismissals")}
+            rejected = {r[0]: r[1] for r in conn.execute(
+                "SELECT bookmark_id, base_modified FROM proposals p WHERE status='rejected' "
+                "AND id = (SELECT MAX(id) FROM proposals q "
+                "          WHERE q.bookmark_id = p.bookmark_id AND q.status='rejected')")}
+        out = set()
+        for bid, mod in modified.items():
+            if (bid in pending
+                    or (bid in dismissed and dismissed[bid] == mod)
+                    or (bid in rejected and rejected[bid] == mod)):
+                out.add(bid)
+        return out
 
     @staticmethod
     def _public(row: sqlite3.Row) -> dict:
