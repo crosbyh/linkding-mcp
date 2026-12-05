@@ -138,6 +138,30 @@ class LinkdingClient:
         except urllib.error.URLError as e:
             raise LinkdingError(f"can't reach {self.base_url} ({e.reason})") from e
 
+    def _request_bytes(self, path: str) -> bytes:
+        """GET returning the raw body (e.g. a snapshot download)."""
+        req = urllib.request.Request(f"{self.base_url}/api{path}",
+                                     headers={"Authorization": f"Token {self.token}"})
+        try:
+            with urllib.request.urlopen(req, timeout=30) as resp:
+                return resp.read()
+        except urllib.error.HTTPError as e:
+            if e.code == 404:
+                raise NotFoundError(f"not found: GET {path}") from e
+            raise LinkdingError(f"GET {path} -> HTTP {e.code}") from e
+        except urllib.error.URLError as e:
+            raise LinkdingError(f"can't reach {self.base_url} ({e.reason})") from e
+
+    def latest_snapshot(self, bookmark_id: int) -> bytes | None:
+        """The newest complete HTML snapshot Linkding archived, or None."""
+        assets = self._paged(f"/bookmarks/{bookmark_id}/assets/")
+        done = [a for a in assets if a.get("status") == "complete"
+                and a.get("asset_type") == "snapshot"]
+        if not done:
+            return None
+        newest = max(done, key=lambda a: a.get("date_created") or "")
+        return self._request_bytes(f"/bookmarks/{bookmark_id}/assets/{newest['id']}/download/")
+
     def _page(self, path: str, params: dict | None = None, limit: int = PAGE_SIZE,
               offset: int = 0) -> dict:
         """One page of a {count, results} envelope."""

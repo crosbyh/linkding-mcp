@@ -44,7 +44,7 @@ from fastmcp.server.auth import AccessToken, TokenVerifier
 
 from .linkding import (LinkdingClient, LinkdingError, NotFoundError, load_tagging_rules,
                        parse_tags)
-from . import review
+from . import page, review
 from .proposals import APPROVED, PENDING, STALE, ProposalError, ProposalStore
 
 NEW_SINCE = "new_since"  # review_state key: date_added high-water mark
@@ -237,7 +237,8 @@ def _parse_ts(raw: str | None) -> datetime:
 
 
 def create_server(client: LinkdingClient | None = None,
-                  store: ProposalStore | None = None) -> FastMCP:
+                  store: ProposalStore | None = None,
+                  fetch: page.Fetch = page.http_fetch) -> FastMCP:
     client = client or build_client()
     store = store or ProposalStore()  # opens the DB lazily, on first use
     auth, middleware = build_auth()
@@ -408,6 +409,28 @@ def create_server(client: LinkdingClient | None = None,
         e.g. its short title is actually right, or there is nothing to write a
         description from. It returns to the queue if the bookmark changes."""
         return store.dismiss(client.find_bookmark(match), reason)
+
+    @mcp.tool(tags={PROPOSER})
+    @_ld_errors
+    def fetch_page_info(match: str) -> dict:
+        """What a bookmarked page really is: its title, description, site and a
+        text excerpt, for writing a description or fixing a bot-wall title.
+        Uses Reddit/YouTube oEmbed where it applies, then the live page, then
+        Linkding's snapshot, then the Internet Archive. `blocked: true` means
+        every source returned a bot wall: don't take its title as real — fall
+        back to the URL, or dismiss the bookmark. `attempts` shows what was tried."""
+        b = client.find_bookmark(match)
+
+        def snapshot():
+            try:
+                return client.latest_snapshot(b["id"])
+            except LinkdingError:
+                return None
+
+        info = page.page_info(b.get("url", ""), fetch=fetch, snapshot=snapshot,
+                              archive_url=b.get("web_archive_snapshot_url") or None)
+        return {"bookmark": {"id": b["id"], "url": b.get("url", ""),
+                             "title": review.effective_title(b)}, **info}
 
     # -- approver-only: deciding proposals (docs/adr/0001) --
 
