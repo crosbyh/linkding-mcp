@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import functools
 import hmac
+from datetime import datetime, timezone
 import logging
 import os
 import sys
@@ -42,7 +43,10 @@ from fastmcp.exceptions import ToolError
 from fastmcp.server.auth import AccessToken, TokenVerifier
 
 from .linkding import LinkdingClient, LinkdingError, load_tagging_rules, parse_tags
+from . import review
 from .proposals import ProposalError, ProposalStore
+
+NEW_SINCE = "new_since"  # review_state key: date_added high-water mark
 
 logger = logging.getLogger("linkding-mcp")
 
@@ -216,6 +220,14 @@ def _ld_errors(fn):
     return wrapper
 
 
+def _parse_ts(raw: str | None) -> datetime:
+    """Linkding ISO timestamp (with or without fraction / 'Z') -> aware datetime."""
+    if not raw:
+        return datetime.min.replace(tzinfo=timezone.utc)
+    dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+
+
 def create_server(client: LinkdingClient | None = None,
                   store: ProposalStore | None = None) -> FastMCP:
     client = client or build_client()
@@ -335,6 +347,57 @@ def create_server(client: LinkdingClient | None = None,
         bookmark = client.find_bookmark(match)
         return store.propose(bookmark, client.taxonomy(), reason,
                              tags=parse_tags(tags), title=title, description=description)
+
+    @mcp.tool(tags={PROPOSER})
+    @_ld_errors
+    def next_review_batch(limit: int = 20) -> dict:
+        """The next bookmarks to review, each with `reasons`: `new` (added since
+        the last batch), `untagged` (no tags, or only `via-reddit`),
+        `no_description`, `suspect_title` (bot wall / generic page name). New
+        bookmarks come first (oldest first), then the backlog (newest first).
+        Bookmarks with a pending proposal, or dismissed / rejected and unchanged
+        since, are skipped. For each item call propose_changes, or
+        dismiss_from_queue when nothing should change. Returning a new bookmark
+        marks it as seen, so it won't be `new` again. `queue` gives totals."""
+        if not 1 <= limit <= 100:
+            raise ToolError("limit must be 1-100")
+        active = client.all_bookmarks()
+        excluded = store.excluded_ids({b["id"]: b.get("date_modified") for b in active})
+        mark = store.get_state(NEW_SINCE)
+        if mark is None:  # first run: everything already there is backlog, not new
+            mark = datetime.now(timezone.utc).isoformat()
+            store.set_state(NEW_SINCE, mark)
+        since = _parse_ts(mark)
+
+        new, backlog = [], []
+        for b in active:
+            if b["id"] in excluded:
+                continue
+            reasons = review.review_reasons(b)
+            if _parse_ts(b.get("date_added")) > since:
+                new.append((b, [review.NEW] + reasons))
+            elif reasons:
+                backlog.append((b, reasons))
+        new.sort(key=lambda br: _parse_ts(br[0].get("date_added")))
+        backlog.sort(key=lambda br: _parse_ts(br[0].get("date_added")), reverse=True)
+
+        batch = (new + backlog)[:limit]
+        shown_new = [b for b, r in batch if review.NEW in r]
+        if shown_new:
+            store.set_state(NEW_SINCE, max(b["date_added"] for b in shown_new))
+        queue = {"total": len(new) + len(backlog), review.NEW: len(new)}
+        for reason in (review.UNTAGGED, review.NO_DESCRIPTION, review.SUSPECT_TITLE):
+            queue[reason] = sum(reason in r for _, r in new + backlog)
+        return {"queue": queue, "shown": len(batch),
+                "items": [review.queue_item(b, r) for b, r in batch]}
+
+    @mcp.tool(tags={PROPOSER})
+    @_ld_errors
+    def dismiss_from_queue(match: str, reason: str) -> dict:
+        """Take a bookmark out of the review queue without proposing anything,
+        e.g. its short title is actually right, or there is nothing to write a
+        description from. It returns to the queue if the bookmark changes."""
+        return store.dismiss(client.find_bookmark(match), reason)
 
     @mcp.tool(tags={PROPOSER})
     @_ld_errors

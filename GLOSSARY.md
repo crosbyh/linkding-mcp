@@ -12,7 +12,11 @@ proposals.
 
 **Review queue**: the bookmarks a review should look at: added since the last
 review, untagged (including tagged only `via-reddit`), missing a description, or
-with a suspect title. Excludes bookmarks with a pending proposal.
+with a suspect title. Excludes bookmarks with a pending proposal, and bookmarks
+dismissed or rejected and unchanged since.
+
+**Dismissal**: a review's decision to leave a bookmark alone (e.g. its short title
+is right). Lasts until the bookmark changes.
 
 **Proposal**: one bookmark's proposed end state (tags, and title/description
 where they need fixing) with a reason per change. Pending until the owner

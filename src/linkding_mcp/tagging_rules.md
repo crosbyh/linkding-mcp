@@ -46,8 +46,9 @@ Linkding scraped a bot wall or a generic page name, for example:
   internet", "Reddit - Please wait for verification", "Reddit"
 - "- YouTube", "Making sure you're not a bot!", "Robot or human?", "[no title]",
   "Just a moment...", "Access denied"
-- A bare site or section name that says nothing about the page: "Home", "index",
-  "Amazon.com", "Printables"
+- A generic page name or bare domain that says nothing about the page: "Home",
+  "index", "Amazon.com". (A project homepage titled with the project's name, like
+  "Ladybird", is fine; dismiss it from the queue.)
 
 Get the real title from the page itself (for Reddit, the post title; for YouTube,
 the video title), falling back to the URL slug. Keep the page's own wording; don't
