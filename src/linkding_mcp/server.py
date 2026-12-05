@@ -30,6 +30,7 @@ Storage:
 
 from __future__ import annotations
 
+import difflib
 import functools
 import hmac
 from datetime import datetime, timezone
@@ -65,6 +66,9 @@ Conventions:
   (Linkding upserts by URL); the result flags this with `updated_existing`.
 - Omitting title/description on add lets Linkding scrape them from the page.
 - `tags` is a comma-separated list; on edit it REPLACES all tags ("" clears).
+  Use existing tags (get_review_guide lists them). add/edit refuse a tag nobody
+  uses yet unless allow_new_tags=true; only pass that after the owner OKs the
+  new tag.
 - Archiving hides a bookmark from the active list but keeps it (reversible);
   deleting is irreversible — confirm with the user before calling
   delete_bookmark with confirm=true, unless they explicitly asked to delete.
@@ -228,6 +232,19 @@ def _ld_errors(fn):
     return wrapper
 
 
+def suggest_tags(tag: str, known: set[str], n: int = 3) -> list[str]:
+    """Existing tags close to ``tag``: prefix/containment first, then fuzzy."""
+    tag = tag.lower()
+    contained = sorted((k for k in known if len(tag) >= 3 and len(k) >= 3
+                        and (k.startswith(tag) or tag.startswith(k))), key=len)
+    fuzzy = difflib.get_close_matches(tag, sorted(known), n=n, cutoff=0.7)
+    out: list[str] = []
+    for k in contained + fuzzy:
+        if k not in out:
+            out.append(k)
+    return out[:n]
+
+
 def _parse_ts(raw: str | None) -> datetime:
     """Linkding ISO timestamp (with or without fraction / 'Z') -> aware datetime."""
     if not raw:
@@ -245,6 +262,21 @@ def create_server(client: LinkdingClient | None = None,
     auth, middleware = build_auth()
     mcp = FastMCP("Linkding", instructions=INSTRUCTIONS,
                   auth=auth, middleware=middleware)
+
+    def _guard_new_tags(tags, allow_new_tags: bool) -> None:
+        """Refuse tags outside the taxonomy unless explicitly allowed."""
+        wanted = [t.lower() for t in (parse_tags(tags) or [])]
+        if not wanted or allow_new_tags:
+            return
+        known = {t.lower() for t in client.taxonomy()}
+        unknown = [t for t in wanted if t not in known]
+        if unknown:
+            hints = "; ".join(f"{t} → {', '.join(s) or 'no close match'}"
+                              for t, s in ((t, suggest_tags(t, known)) for t in unknown))
+            raise ToolError(
+                f"new tag(s) not in the taxonomy: {', '.join(unknown)}. Closest existing: "
+                f"{hints}. Use an existing tag, or ask the owner and retry with "
+                "allow_new_tags=true.")
 
     @mcp.tool(tags={PROPOSER})
     @_ld_errors
@@ -274,10 +306,14 @@ def create_server(client: LinkdingClient | None = None,
     @_ld_errors
     def add_bookmark(url: str, title: str | None = None, description: str | None = None,
                      notes: str | None = None, tags: str | None = None,
-                     unread: bool = False, shared: bool = False) -> dict:
+                     unread: bool = False, shared: bool = False,
+                     allow_new_tags: bool = False) -> dict:
         """Bookmark a URL. Omitted title/description are scraped from the page.
-        `tags`: comma-separated. If the URL is already bookmarked this UPDATES it
+        `tags`: comma-separated, from the existing taxonomy; a tag nobody uses yet
+        is refused (with suggestions) unless allow_new_tags=true, which needs the
+        owner's explicit OK. If the URL is already bookmarked this UPDATES it
         (result has updated_existing=true)."""
+        _guard_new_tags(tags, allow_new_tags)
         return client.add_bookmark(url, title, description, notes, tags, unread, shared)
 
     @mcp.tool
@@ -285,10 +321,12 @@ def create_server(client: LinkdingClient | None = None,
     def edit_bookmark(match: str, url: str | None = None, title: str | None = None,
                       description: str | None = None, notes: str | None = None,
                       tags: str | None = None, unread: bool | None = None,
-                      shared: bool | None = None) -> dict:
+                      shared: bool | None = None, allow_new_tags: bool = False) -> dict:
         """Edit a bookmark. Only provided fields change. `tags` REPLACES all tags
-        ("" clears); clearing text fields: description="", notes="". Returns the
-        updated bookmark."""
+        ("" clears); a tag nobody uses yet is refused (with suggestions) unless
+        allow_new_tags=true, which needs the owner's explicit OK. Clearing text
+        fields: description="", notes="". Returns the updated bookmark."""
+        _guard_new_tags(tags, allow_new_tags)
         return client.edit_bookmark(match, url, title, description, notes, tags,
                                     unread, shared)
 
