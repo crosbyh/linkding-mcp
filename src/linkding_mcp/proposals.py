@@ -45,6 +45,11 @@ CREATE TABLE IF NOT EXISTS review_state (
     key   TEXT PRIMARY KEY,
     value TEXT NOT NULL
 );
+-- new tags the owner turned down; they can't be proposed again
+CREATE TABLE IF NOT EXISTS rejected_tags (
+    tag        TEXT PRIMARY KEY,
+    created_at TEXT NOT NULL
+);
 -- bookmarks a review looked at and left alone; excluded from the review queue
 -- until the bookmark changes (date_modified differs)
 CREATE TABLE IF NOT EXISTS dismissals (
@@ -125,27 +130,8 @@ class ProposalStore:
         before = {"tags": list(bookmark.get("tag_names") or []),
                   "title": bookmark.get("title") or "",
                   "description": bookmark.get("description") or ""}
-        target = normalize_tags(tags) if tags is not None else None
-        if target is not None and set(target) == {t.lower() for t in before["tags"]}:
-            target = None
-        if title is not None:
-            title = title.strip()
-            if not title:
-                raise ProposalError("title can't be blank; omit it to leave the title alone")
-            if title == before["title"]:
-                title = None
-        if description is not None:
-            description = description.strip()
-            if not description:
-                raise ProposalError("description can't be blank; omit it to leave it alone")
-            if description == before["description"]:
-                description = None
-        if target is None and title is None and description is None:
-            raise ProposalError(
-                f"proposal for [{bookmark['id']}] changes nothing — skip this bookmark")
-
-        known = {t.lower() for t in taxonomy}
-        new_tags = [t for t in (target or []) if t not in known]
+        target, title, description, new_tags = self._resolve(
+            bookmark["id"], before, taxonomy, tags, title, description)
 
         with self._db() as conn:
             try:
@@ -168,6 +154,41 @@ class ProposalStore:
                                (cur.lastrowid,)).fetchone()
         return self._public(row)
 
+    def _resolve(self, bookmark_id: int, before: dict, taxonomy: Iterable[str],
+                 tags: list[str] | None, title: str | None, description: str | None):
+        """Normalise proposed values against ``before``; drop no-op fields.
+
+        Returns (target_tags, title, description, new_tags), None meaning
+        unchanged. Raises ProposalError for blank text, rejected tags, or a
+        proposal that changes nothing.
+        """
+        target = normalize_tags(tags) if tags is not None else None
+        if target is not None and set(target) == {t.lower() for t in before["tags"]}:
+            target = None
+        if title is not None:
+            title = title.strip()
+            if not title:
+                raise ProposalError("title can't be blank; omit it to leave the title alone")
+            if title == before["title"]:
+                title = None
+        if description is not None:
+            description = description.strip()
+            if not description:
+                raise ProposalError("description can't be blank; omit it to leave it alone")
+            if description == before["description"]:
+                description = None
+        if target is None and title is None and description is None:
+            raise ProposalError(
+                f"proposal for [{bookmark_id}] changes nothing — skip this bookmark")
+        known = {t.lower() for t in taxonomy}
+        new_tags = [t for t in (target or []) if t not in known]
+        refused = sorted(set(new_tags) & self.rejected_tags())
+        if refused:
+            raise ProposalError(
+                f"the owner rejected these tags before: {', '.join(refused)} — "
+                "use existing tags instead")
+        return target, title, description, new_tags
+
     def get(self, proposal_id: int) -> dict:
         with self._db() as conn:
             row = conn.execute("SELECT * FROM proposals WHERE id=?",
@@ -175,6 +196,103 @@ class ProposalStore:
         if row is None:
             raise ProposalError(f"no proposal #{proposal_id}")
         return self._public(row)
+
+    def _row(self, conn: sqlite3.Connection, proposal_id: int) -> sqlite3.Row:
+        row = conn.execute("SELECT * FROM proposals WHERE id=?", (proposal_id,)).fetchone()
+        if row is None:
+            raise ProposalError(f"no proposal #{proposal_id}")
+        return row
+
+    def list(self, status: str = PENDING, limit: int = 50) -> tuple[list[dict], int]:
+        """Proposals with ``status``, oldest first, and the total count."""
+        with self._db() as conn:
+            total = conn.execute("SELECT COUNT(*) FROM proposals WHERE status=?",
+                                 (status,)).fetchone()[0]
+            rows = conn.execute("SELECT * FROM proposals WHERE status=? ORDER BY id "
+                                "LIMIT ?", (status, limit)).fetchall()
+        return [self._public(r) for r in rows], total
+
+    def pending_new_tags(self) -> dict[str, int]:
+        """New tags across all pending proposals -> how many proposals use each."""
+        counts: dict[str, int] = {}
+        with self._db() as conn:
+            for (raw,) in conn.execute(
+                    "SELECT new_tags_json FROM proposals WHERE status='pending'"):
+                for t in json.loads(raw):
+                    counts[t] = counts.get(t, 0) + 1
+        return dict(sorted(counts.items(), key=lambda kv: (-kv[1], kv[0])))
+
+    def revise(self, proposal_id: int, taxonomy: Iterable[str],
+               tags: list[str] | None = None, title: str | None = None,
+               description: str | None = None) -> dict:
+        """Change a pending proposal. Given fields replace the proposed values;
+        "" for title/description drops that change; omitted fields keep theirs."""
+        with self._db() as conn:
+            row = self._row(conn, proposal_id)
+        if row["status"] != PENDING:
+            raise ProposalError(f"proposal #{proposal_id} is {row['status']}, not pending")
+        before = json.loads(row["before_json"])
+        cur_tags = json.loads(row["tags_json"]) if row["tags_json"] is not None else None
+        tags = cur_tags if tags is None else tags
+        title = row["title"] if title is None else (title or before["title"])
+        description = (row["description"] if description is None
+                       else (description or before["description"]))
+        target, title, description, new_tags = self._resolve(
+            row["bookmark_id"], before, taxonomy, tags,
+            None if title == before["title"] else title,
+            None if description == before["description"] else description)
+        with self._db() as conn:
+            conn.execute("UPDATE proposals SET tags_json=?, title=?, description=?, "
+                         "new_tags_json=? WHERE id=?",
+                         (json.dumps(target) if target is not None else None,
+                          title, description, json.dumps(new_tags), proposal_id))
+            return self._public(self._row(conn, proposal_id))
+
+    def decide(self, proposal_id: int, status: str, note: str | None = None) -> dict:
+        """Move a pending proposal to approved / rejected / stale."""
+        if status not in (APPROVED, REJECTED, STALE):
+            raise ValueError(status)
+        with self._db() as conn:
+            row = self._row(conn, proposal_id)
+            if row["status"] != PENDING:
+                raise ProposalError(
+                    f"proposal #{proposal_id} is {row['status']}, not pending")
+            conn.execute("UPDATE proposals SET status=?, decided_at=?, decision_note=? "
+                         "WHERE id=?", (status, _now(), note, proposal_id))
+            return self._public(self._row(conn, proposal_id))
+
+    def rejected_tags(self) -> set[str]:
+        with self._db() as conn:
+            return {r[0] for r in conn.execute("SELECT tag FROM rejected_tags")}
+
+    def reject_tag(self, tag: str) -> dict:
+        """Refuse a new tag: remember it, and strip it from every pending proposal.
+        Proposals left changing nothing are rejected."""
+        tag = (normalize_tags([tag]) or [""])[0]
+        if not tag:
+            raise ProposalError("which tag?")
+        with self._db() as conn:
+            conn.execute("INSERT OR IGNORE INTO rejected_tags (tag, created_at) "
+                         "VALUES (?, ?)", (tag, _now()))
+            rows = conn.execute("SELECT * FROM proposals WHERE status='pending'").fetchall()
+        revised, rejected = [], []
+        for row in rows:
+            if row["tags_json"] is None or tag not in json.loads(row["tags_json"]):
+                continue
+            remaining = [t for t in json.loads(row["tags_json"]) if t != tag]
+            before = json.loads(row["before_json"])
+            no_tag_change = set(remaining) == {t.lower() for t in before["tags"]}
+            if no_tag_change and row["title"] is None and row["description"] is None:
+                self.decide(row["id"], REJECTED, f"only change was rejected tag {tag!r}")
+                rejected.append(row["id"])
+                continue
+            new_tags = [t for t in json.loads(row["new_tags_json"]) if t != tag]
+            with self._db() as conn:
+                conn.execute("UPDATE proposals SET tags_json=?, new_tags_json=? WHERE id=?",
+                             (None if no_tag_change else json.dumps(remaining),
+                              json.dumps(new_tags), row["id"]))
+            revised.append(row["id"])
+        return {"tag": tag, "revised": revised, "rejected": rejected}
 
     def pending_bookmark_ids(self) -> set[int]:
         with self._db() as conn:

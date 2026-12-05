@@ -28,6 +28,13 @@ OAuth proxy, restricted to an allowlist of GitHub usernames.
 | `propose_changes` | Propose tags / title / description for one bookmark; nothing is written until the owner approves |
 | `next_review_batch` | The next bookmarks to review (new, untagged, no description, suspect title), with reasons and queue totals |
 | `dismiss_from_queue` | Leave a bookmark alone; it returns to the queue only if it changes |
+| `list_proposals` | Pending (or approved / rejected / stale) proposals as before→after diffs, with a summary of new tags |
+| `approve_proposals` | Apply proposals to Linkding; ones whose bookmark changed since are marked stale |
+| `revise_proposal` | Adjust a pending proposal before approving it |
+| `reject_proposals` | Reject proposals; nothing is written |
+| `reject_tag` | Turn down a new tag everywhere; it can't be proposed again |
+
+The review tools work as a pair of roles: a review agent (connecting with `PROPOSER_TOKEN`) can read bookmarks, take items from the review queue and propose changes; only the owner (GitHub login) can approve them. See `docs/adr/0001-approval-enforced-by-identity.md` and the rules in `src/linkding_mcp/tagging_rules.md`.
 
 Bookmarks are matched by numeric id, exact URL, or title/URL substring; ambiguous
 matches return candidates so the model can retry with an id. Adding a URL that is
