@@ -36,7 +36,7 @@ async def test_tools_registered(server):
     assert tools == {
         "list_bookmarks", "get_bookmark", "check_url", "add_bookmark",
         "edit_bookmark", "archive_bookmark", "unarchive_bookmark",
-        "delete_bookmark", "list_tags", "list_snapshots",
+        "delete_bookmark", "list_tags", "list_snapshots", "get_review_guide",
     }
 
 

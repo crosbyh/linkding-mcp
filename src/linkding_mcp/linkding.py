@@ -19,6 +19,9 @@ from __future__ import annotations
 
 import json
 import os
+import time
+from collections import Counter
+from importlib import resources
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -26,7 +29,13 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 
 PAGE_SIZE = 100
+TAXONOMY_MAX_AGE = 600  # seconds; a refresh pages through every bookmark
 SEARCH_POOL = 50  # per active/archived side when resolving a substring match
+
+
+def load_tagging_rules() -> str:
+    """The bookmark review rules shipped with the package (tagging_rules.md)."""
+    return resources.files("linkding_mcp").joinpath("tagging_rules.md").read_text("utf-8")
 
 
 class LinkdingError(Exception):
@@ -93,6 +102,7 @@ class LinkdingClient:
     def __init__(self, base_url: str, token: str):
         self.base_url = base_url.rstrip("/")
         self.token = token
+        self._taxonomy: tuple[float, Counter] | None = None
 
     # -- transport --
 
@@ -212,6 +222,7 @@ class LinkdingClient:
         if tag_names is not None:
             body["tag_names"] = tag_names
         created = self._request("POST", "/bookmarks/", body)
+        self.invalidate_taxonomy()
         out = _public_bookmark(created)
         out["updated_existing"] = existing is not None
         return out
@@ -239,7 +250,9 @@ class LinkdingClient:
             changes["shared"] = shared
         if not changes:
             return _public_bookmark(b)
-        return _public_bookmark(self._request("PATCH", f"/bookmarks/{b['id']}/", changes))
+        updated = self._request("PATCH", f"/bookmarks/{b['id']}/", changes)
+        self.invalidate_taxonomy()
+        return _public_bookmark(updated)
 
     def archive_bookmark(self, match: str) -> dict:
         b = self.find_bookmark(match)
@@ -256,6 +269,7 @@ class LinkdingClient:
     def delete_bookmark(self, match: str) -> dict:
         b = self.find_bookmark(match)
         self._request("DELETE", f"/bookmarks/{b['id']}/")
+        self.invalidate_taxonomy()
         return {"id": b["id"], "title": b.get("title") or b.get("url", ""),
                 "deleted": True}
 
@@ -264,6 +278,26 @@ class LinkdingClient:
     def list_tags(self) -> dict:
         tags = sorted((t["name"] for t in self._paged("/tags/")), key=str.lower)
         return {"count": len(tags), "tags": tags}
+
+    def taxonomy(self, max_age: float = TAXONOMY_MAX_AGE) -> Counter:
+        """Tags in use on at least one bookmark (active or archived) -> usage count.
+
+        Built from bookmarks rather than /api/tags/, which also lists orphaned
+        tags no bookmark uses. Cached for ``max_age`` seconds; writes made
+        through this client invalidate the cache.
+        """
+        now = time.monotonic()
+        if self._taxonomy and now - self._taxonomy[0] < max_age:
+            return self._taxonomy[1]
+        counts: Counter = Counter()
+        for path in ("/bookmarks/", "/bookmarks/archived/"):
+            for b in self._paged(path):
+                counts.update(b.get("tag_names") or [])
+        self._taxonomy = (now, counts)
+        return counts
+
+    def invalidate_taxonomy(self) -> None:
+        self._taxonomy = None
 
     def list_snapshots(self, match: str) -> dict:
         b = self.find_bookmark(match)
