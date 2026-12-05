@@ -54,28 +54,31 @@ def test_check_all_serialises_each_host():
     assert all(v == 1 for v in peak.values())
 
 
-@pytest.mark.parametrize("head,get,expected", [
-    (200, None, (OK, 200)),
-    (405, 200, (OK, 200)),            # HEAD not allowed -> GET works
-    (404, 404, (FAIL, 404)),
-    (403, 403, (BLOCKED, 403)),
-    (410, None, (FAIL, 410)),
-    (503, 503, (BLOCKED, 503)),
-])
-def test_http_check_classification(monkeypatch, head, get, expected):
-    def fake_open(url, method):
-        code = head if method == "HEAD" else get
-        if code >= 400:
-            raise urllib.error.HTTPError(url, code, "x", {}, None)
-        return code
+CHALLENGE = b"<html><head><title>Just a moment...</title></head><body>cf_chl_</body></html>"
+OUTAGE = b"<html><head><title>503 Service Unavailable</title></head><body>down</body></html>"
+PAGE = b"<html><head><title>Real page</title></head><body>hello</body></html>"
 
-    monkeypatch.setattr(linkcheck, "_open", fake_open)
+
+@pytest.mark.parametrize("status,body,expected", [
+    (200, PAGE, OK),
+    (200, CHALLENGE, BLOCKED),       # challenge served with 200 isn't "loads"
+    (404, b"", FAIL),
+    (410, b"", FAIL),
+    (500, b"", FAIL),
+    (403, PAGE, BLOCKED),            # refusals never count, whatever the body
+    (429, b"", BLOCKED),
+    (503, CHALLENGE, BLOCKED),
+    (503, b"", BLOCKED),             # bare 503: can't tell, so don't count it
+    (503, OUTAGE, FAIL),             # a real outage page counts
+])
+def test_http_check_classification(monkeypatch, status, body, expected):
+    monkeypatch.setattr(linkcheck, "_open", lambda url: (status, body))
     chk = linkcheck.http_check("https://x.example/")
-    assert (chk.outcome, chk.status) == expected
+    assert (chk.outcome, chk.status) == (expected, status)
 
 
 def test_http_check_transport_error(monkeypatch):
-    def fake_open(url, method):
+    def fake_open(url):
         raise urllib.error.URLError("Name or service not known")
 
     monkeypatch.setattr(linkcheck, "_open", fake_open)

@@ -17,14 +17,21 @@ The server gives each connection a role based on how it authenticated:
 - **Approver**: the owner via the claude.ai connector (GitHub OAuth, allowlisted
   login). Gets every tool, including edits and approving proposals.
 - **Proposer**: a review agent (e.g. Hermes) authenticating with its own static
-  bearer token. Gets read tools and `propose_changes` only. It cannot edit
-  bookmarks or approve anything, so its changes can only reach Linkding through
-  an approved proposal.
+  bearer token. Gets the tools tagged `proposer` in `server.py`: read tools,
+  `propose_changes`, and tools that write only the proposal store's own
+  bookkeeping (`next_review_batch` advances the "new since" mark,
+  `dismiss_from_queue` records a dismissal, `check_links` records link checks
+  and files `dead` proposals). It cannot edit bookmarks or approve anything, so
+  its changes can only reach Linkding through an approved proposal.
 
 Approving a proposal approves everything in it, including any new tags, which
 the proposal lists explicitly.
 
 ## Consequences
+
+- The line is "never writes to Linkding", not "never writes". A misbehaving
+  proposer can at worst dismiss bookmarks from the queue or skip new ones; it
+  can't change a bookmark. Dismissals lapse when the bookmark changes.
 
 - The review agent needs a separate token, deployed as a Docker secret.
 - Direct edits by the approver still add new tags only after an explicit

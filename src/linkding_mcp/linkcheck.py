@@ -1,7 +1,9 @@
 """Link checks that keep the `dead` tag honest.
 
-A check is ``ok``, ``fail`` or ``blocked``. Bot protection (401/403/429/503) is
-``blocked`` and never counts against a link. A bookmark earns a `dead` proposal
+A check is ``ok``, ``fail`` or ``blocked``. Bot protection never counts against
+a link: 401/403/429 are always ``blocked``, and a 503 or a 200 is ``blocked``
+when the page is a bot wall (``page.looks_blocked``), so a real 503 outage
+counts as a failure and a challenge served with 200 doesn't count as loading. A bookmark earns a `dead` proposal
 after two failed checks at least ``DEAD_AFTER`` apart with no success between;
 a `dead` bookmark that loads twice in a row earns a proposal to remove it.
 See tagging_rules.md ("Tags with special meaning").
@@ -19,7 +21,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from urllib.parse import urlparse
 
-from .page import USER_AGENT
+from .page import USER_AGENT, looks_blocked, parse_html
 
 OK, FAIL, BLOCKED = "ok", "fail", "blocked"
 DEAD_TAG = "dead"
@@ -27,7 +29,8 @@ DEAD_AFTER = timedelta(days=7)
 TIMEOUT = 10
 WORKERS = 4
 PER_HOST_DELAY = 1.0  # seconds between requests to the same host
-BLOCKING_STATUSES = {401, 403, 429, 503}
+REFUSED_STATUSES = {401, 403, 429}  # auth walls and rate limits: never proof of death
+SNIFF_BYTES = 20000  # enough of the page for looks_blocked's markers
 
 
 @dataclass
@@ -40,29 +43,40 @@ class Check:
 Checker = Callable[[str], Check]
 
 
-def _open(url: str, method: str) -> int:
-    req = urllib.request.Request(url, method=method, headers={
+def _open(url: str) -> tuple[int, bytes]:
+    """GET, returning the status and the start of the body; HTTP errors are
+    returned rather than raised, so their bodies can be inspected too."""
+    req = urllib.request.Request(url, headers={
         "User-Agent": USER_AGENT, "Accept": "text/html,*/*;q=0.8"})
-    with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:
-        if method == "GET":
-            resp.read(1024)
-        return resp.status
+    try:
+        with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:
+            return resp.status, resp.read(SNIFF_BYTES)
+    except urllib.error.HTTPError as e:
+        try:
+            body = e.read(SNIFF_BYTES)
+        except OSError:
+            body = b""
+        return e.code, body
+
+
+def _bot_wall(status: int, body: bytes) -> bool:
+    html = body.decode("utf-8", "replace")
+    return looks_blocked(status, parse_html(html)["title"], html)
 
 
 def http_check(url: str) -> Check:
-    """HEAD, falling back to GET when HEAD is refused or not allowed."""
+    """One GET (HEAD carries no body, and a bot wall is only visible in one)."""
     try:
-        try:
-            status = _open(url, "HEAD")
-        except urllib.error.HTTPError as e:
-            if e.code not in (400, 403, 404, 405, 429, 500, 501, 503):
-                raise
-            status = _open(url, "GET")  # many servers mishandle HEAD
-        return Check(OK, status)
-    except urllib.error.HTTPError as e:
-        return Check(BLOCKED if e.code in BLOCKING_STATUSES else FAIL, e.code)
+        status, body = _open(url)
     except (urllib.error.URLError, TimeoutError, OSError, ValueError) as e:
         return Check(FAIL, None, str(getattr(e, "reason", e)))
+    if status in REFUSED_STATUSES:
+        return Check(BLOCKED, status)
+    if status < 400:
+        return Check(BLOCKED if _bot_wall(status, body) else OK, status)
+    if status == 503 and _bot_wall(status, body):
+        return Check(BLOCKED, status)
+    return Check(FAIL, status)
 
 
 def check_all(urls: dict[int, str], checker: Checker = http_check,
