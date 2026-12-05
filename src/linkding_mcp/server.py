@@ -18,6 +18,10 @@ Connector auth (omit all to run unauthenticated — local testing only):
 
 HTTP:
   HOST (0.0.0.0)  PORT (8000)  MCP_PATH (/mcp)
+
+Storage:
+  PROPOSALS_DB    proposal database path
+                  (default: $DATA_DIR or $FASTMCP_HOME + /proposals.db)
 """
 
 from __future__ import annotations
@@ -31,7 +35,8 @@ from pathlib import Path
 from fastmcp import FastMCP
 from fastmcp.exceptions import ToolError
 
-from .linkding import LinkdingClient, LinkdingError, load_tagging_rules
+from .linkding import LinkdingClient, LinkdingError, load_tagging_rules, parse_tags
+from .proposals import ProposalError, ProposalStore
 
 logger = logging.getLogger("linkding-mcp")
 
@@ -139,18 +144,20 @@ def build_auth():
 
 
 def _ld_errors(fn):
-    """Translate LinkdingError into ToolError so the model sees the message."""
+    """Translate LinkdingError/ProposalError into ToolError so the model sees it."""
     @functools.wraps(fn)
     def wrapper(*args, **kwargs):
         try:
             return fn(*args, **kwargs)
-        except LinkdingError as e:
+        except (LinkdingError, ProposalError) as e:
             raise ToolError(str(e)) from e
     return wrapper
 
 
-def create_server(client: LinkdingClient | None = None) -> FastMCP:
+def create_server(client: LinkdingClient | None = None,
+                  store: ProposalStore | None = None) -> FastMCP:
     client = client or build_client()
+    store = store or ProposalStore()  # opens the DB lazily, on first use
     auth, middleware = build_auth()
     mcp = FastMCP("Linkding", instructions=INSTRUCTIONS,
                   auth=auth, middleware=middleware)
@@ -249,6 +256,23 @@ def create_server(client: LinkdingClient | None = None) -> FastMCP:
                 "tags": dict(sorted(counts.items(), key=lambda kv: kv[0].lower())),
             },
         }
+
+    @mcp.tool
+    @_ld_errors
+    def propose_changes(match: str, reason: str, tags: str | list[str] | None = None,
+                        title: str | None = None,
+                        description: str | None = None) -> dict:
+        """Propose changes to one bookmark for the owner to approve. Nothing is
+        written to Linkding. Follow get_review_guide's rules.
+
+        `tags`: the FULL tag list the bookmark should end with (comma-separated or
+        a list); omit to leave tags alone. `title` / `description`: only when they
+        need fixing; omit otherwise. `reason`: a short reason for each change.
+        Tags not in the taxonomy are flagged as new in the result. Fails if the
+        proposal changes nothing or the bookmark already has a pending proposal."""
+        bookmark = client.find_bookmark(match)
+        return store.propose(bookmark, client.taxonomy(), reason,
+                             tags=parse_tags(tags), title=title, description=description)
 
     @mcp.tool
     @_ld_errors

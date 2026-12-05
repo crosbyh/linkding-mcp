@@ -24,6 +24,8 @@ OAuth proxy, restricted to an allowlist of GitHub usernames.
 | `delete_bookmark` | Permanent delete; requires `confirm=true` |
 | `list_tags` | Show all tags |
 | `list_snapshots` | Archival snapshots: local HTML assets + Internet Archive URL |
+| `get_review_guide` | Bookmark review rules + in-use tags with counts |
+| `propose_changes` | Propose tags / title / description for one bookmark; nothing is written until the owner approves |
 
 Bookmarks are matched by numeric id, exact URL, or title/URL substring; ambiguous
 matches return candidates so the model can retry with an id. Adding a URL that is
@@ -62,6 +64,7 @@ testing only.
 | `ALLOWED_CLIENT_REDIRECT_URIS` | no | Redirect-URI patterns clients may register (default: claude.ai callback + localhost) |
 | `HOST` / `PORT` / `MCP_PATH` | no | Bind address (`0.0.0.0`), port (`8000`), path (`/mcp`) |
 | `FASTMCP_HOME` | no | OAuth client-registration storage (`/data` in Docker) |
+| `PROPOSALS_DB` | no | Proposal database path (default `$DATA_DIR` or `$FASTMCP_HOME` + `/proposals.db`, i.e. `/data/proposals.db` in Docker) |
 
 ### 4. Run it
 
