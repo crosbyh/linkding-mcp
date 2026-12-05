@@ -31,7 +31,7 @@ from pathlib import Path
 from fastmcp import FastMCP
 from fastmcp.exceptions import ToolError
 
-from .linkding import LinkdingClient, LinkdingError
+from .linkding import LinkdingClient, LinkdingError, load_tagging_rules
 
 logger = logging.getLogger("linkding-mcp")
 
@@ -229,8 +229,26 @@ def create_server(client: LinkdingClient | None = None) -> FastMCP:
     @mcp.tool
     @_ld_errors
     def list_tags() -> dict:
-        """Show all tags. Filter bookmarks by tag with query `#tag`."""
+        """Show all tags Linkding knows, including orphaned ones no bookmark uses.
+        Filter bookmarks by tag with query `#tag`. For tagging, use
+        get_review_guide's taxonomy instead (in-use tags with counts)."""
         return client.list_tags()
+
+    @mcp.tool
+    @_ld_errors
+    def get_review_guide() -> dict:
+        """Read this before reviewing bookmarks or proposing tags, titles or
+        descriptions. Returns the owner's review rules (markdown) and the tag
+        taxonomy: every tag in use on a bookmark, with its usage count, sorted by
+        name. Prefer these tags; any tag not listed is a new tag."""
+        counts = client.taxonomy()
+        return {
+            "rules": load_tagging_rules(),
+            "taxonomy": {
+                "count": len(counts),
+                "tags": dict(sorted(counts.items(), key=lambda kv: kv[0].lower())),
+            },
+        }
 
     @mcp.tool
     @_ld_errors
