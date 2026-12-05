@@ -125,7 +125,10 @@ class ProposerTokenVerifier(TokenVerifier):
 
     async def verify_token(self, token: str) -> AccessToken | None:
         if hmac.compare_digest(token.encode(), self._token):
-            return AccessToken(token=token, client_id=PROPOSER_CLIENT_ID, scopes=[],
+            # Carry whatever scopes the server requires: under MultiAuth that's
+            # GitHub's (["user"]), and a token without them gets 403.
+            return AccessToken(token=token, client_id=PROPOSER_CLIENT_ID,
+                               scopes=list(self.required_scopes or []),
                                claims={"role": PROPOSER})
         return None
 
@@ -210,8 +213,9 @@ def build_auth():
 
     if github and proposer_token:
         auth = MultiAuth(server=github,
-                         verifiers=[ProposerTokenVerifier(proposer_token,
-                                                          base_url=github.base_url)])
+                         verifiers=[ProposerTokenVerifier(
+                             proposer_token, base_url=github.base_url,
+                             required_scopes=github.required_scopes)])
     elif github:
         auth = github
     else:
