@@ -40,6 +40,8 @@ async def test_tools_registered(server):
         "edit_bookmark", "archive_bookmark", "unarchive_bookmark",
         "delete_bookmark", "list_tags", "list_snapshots", "get_review_guide",
         "propose_changes", "next_review_batch", "dismiss_from_queue",
+        "list_proposals", "approve_proposals", "revise_proposal", "reject_proposals",
+        "reject_tag",
     }
 
 

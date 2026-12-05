@@ -42,9 +42,10 @@ from fastmcp import FastMCP
 from fastmcp.exceptions import ToolError
 from fastmcp.server.auth import AccessToken, TokenVerifier
 
-from .linkding import LinkdingClient, LinkdingError, load_tagging_rules, parse_tags
+from .linkding import (LinkdingClient, LinkdingError, NotFoundError, load_tagging_rules,
+                       parse_tags)
 from . import review
-from .proposals import ProposalError, ProposalStore
+from .proposals import APPROVED, PENDING, STALE, ProposalError, ProposalStore
 
 NEW_SINCE = "new_since"  # review_state key: date_added high-water mark
 
@@ -69,6 +70,13 @@ Conventions:
   delete_bookmark with confirm=true, unless they explicitly asked to delete.
 - Snapshots are Linkding's archival copies of a page: local HTML snapshots
   (assets) plus an Internet Archive link when available.
+
+Reviewing bookmarks (tags, titles, descriptions) goes through proposals:
+- Reviewer: get_review_guide first, then next_review_batch; for each item
+  propose_changes or dismiss_from_queue. Proposals never touch Linkding.
+- Owner, in chat: list_proposals shows them (new tags summarised first);
+  approve_proposals / revise_proposal / reject_proposals / reject_tag decide
+  them. Approve only what the owner has explicitly approved.
 """
 
 
@@ -321,7 +329,8 @@ def create_server(client: LinkdingClient | None = None,
         """Read this before reviewing bookmarks or proposing tags, titles or
         descriptions. Returns the owner's review rules (markdown) and the tag
         taxonomy: every tag in use on a bookmark, with its usage count, sorted by
-        name. Prefer these tags; any tag not listed is a new tag."""
+        name. Prefer these tags; any tag not listed is a new tag. `rejected_tags`
+        are new tags the owner turned down: never propose them."""
         counts = client.taxonomy()
         return {
             "rules": load_tagging_rules(),
@@ -329,6 +338,7 @@ def create_server(client: LinkdingClient | None = None,
                 "count": len(counts),
                 "tags": dict(sorted(counts.items(), key=lambda kv: kv[0].lower())),
             },
+            "rejected_tags": sorted(store.rejected_tags()),
         }
 
     @mcp.tool(tags={PROPOSER})
@@ -398,6 +408,96 @@ def create_server(client: LinkdingClient | None = None,
         e.g. its short title is actually right, or there is nothing to write a
         description from. It returns to the queue if the bookmark changes."""
         return store.dismiss(client.find_bookmark(match), reason)
+
+    # -- approver-only: deciding proposals (docs/adr/0001) --
+
+    @mcp.tool
+    @_ld_errors
+    def list_proposals(status: str = PENDING, limit: int = 50) -> dict:
+        """Proposals for the owner to decide, oldest first: each shows before→after
+        for tags (added / removed / new), title and description, with the
+        reviewer's reason. `new_tags` summarises new tags across all pending
+        proposals and how many proposals use each — present those first, since
+        approving a proposal approves its new tags. `status`: pending (default),
+        approved, rejected or stale."""
+        if not 1 <= limit <= 200:
+            raise ToolError("limit must be 1-200")
+        items, total = store.list(status, limit)
+        return {"status": status, "total": total, "shown": len(items),
+                "new_tags": store.pending_new_tags(), "proposals": items}
+
+    @mcp.tool
+    @_ld_errors
+    def approve_proposals(ids: list[int]) -> dict:
+        """Apply proposals to Linkding (only with the owner's say-so). Approving
+        a proposal approves its new tags. A proposal whose bookmark changed since
+        it was made is marked stale and skipped. Returns a result per id."""
+        results = []
+        for pid in ids:
+            try:
+                results.append(_approve(pid))
+            except (LinkdingError, ProposalError) as e:
+                results.append({"id": pid, "status": "error", "error": str(e)})
+        summary: dict[str, int] = {}
+        for r in results:
+            summary[r["status"]] = summary.get(r["status"], 0) + 1
+        return {"summary": summary, "results": results}
+
+    def _approve(pid: int) -> dict:
+        p = store.get(pid)
+        if p["status"] != PENDING:
+            return {"id": pid, "status": p["status"], "note": "not pending; nothing done"}
+        try:
+            current = client.find_bookmark(str(p["bookmark"]["id"]))
+        except NotFoundError:
+            store.decide(pid, STALE, "bookmark no longer exists")
+            return {"id": pid, "status": STALE, "note": "bookmark no longer exists"}
+        if current.get("date_modified") != p["base_modified"]:
+            store.decide(pid, STALE, "bookmark changed since the proposal was made")
+            return {"id": pid, "status": STALE,
+                    "note": "bookmark changed since the proposal was made; review it again"}
+        ch = p["changes"]
+        updated = client.edit_bookmark(
+            str(current["id"]),
+            tags=ch["tags"]["after"] if "tags" in ch else None,
+            title=ch["title"]["after"] if "title" in ch else None,
+            description=ch["description"]["after"] if "description" in ch else None)
+        store.decide(pid, APPROVED)
+        return {"id": pid, "status": APPROVED, "bookmark": updated}
+
+    @mcp.tool
+    @_ld_errors
+    def revise_proposal(id: int, tags: str | list[str] | None = None,
+                        title: str | None = None,
+                        description: str | None = None) -> dict:
+        """Change a pending proposal before approving it, e.g. "approve, but use
+        X instead of Y". Given fields replace the proposed values (`tags` is the
+        full list); title="" / description="" drops that change; omitted fields
+        are kept."""
+        return store.revise(id, client.taxonomy(), tags=parse_tags(tags), title=title,
+                            description=description)
+
+    @mcp.tool
+    @_ld_errors
+    def reject_proposals(ids: list[int], reason: str | None = None) -> dict:
+        """Reject proposals; nothing is written to Linkding. The bookmarks stay out
+        of the review queue until they change."""
+        results = []
+        for pid in ids:
+            try:
+                p = store.decide(pid, "rejected", reason)
+                results.append({"id": pid, "status": p["status"]})
+            except ProposalError as e:
+                results.append({"id": pid, "status": "error", "error": str(e)})
+        return {"results": results}
+
+    @mcp.tool
+    @_ld_errors
+    def reject_tag(tag: str) -> dict:
+        """Turn down a proposed new tag: it is removed from every pending proposal
+        and can't be proposed again. Proposals left changing nothing are
+        rejected."""
+        return store.reject_tag(tag)
 
     @mcp.tool(tags={PROPOSER})
     @_ld_errors
