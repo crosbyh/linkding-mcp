@@ -30,6 +30,7 @@ OAuth proxy, restricted to an allowlist of GitHub usernames.
 | `dismiss_from_queue` | Leave a bookmark alone; it returns to the queue only if it changes |
 | `fetch_page_info` | A page's real title / description / excerpt, via Reddit or YouTube oEmbed, the live page, Linkding's snapshot or the Internet Archive; flags bot walls |
 | `pending_digest` | Every pending proposal as ready-to-post text (`#n title: changes`, new tags first) with the total and a reply hint; ends the review summary |
+| `apply_approval_commands` | Apply the approval commands (`approve 41 42`) the owner wrote in the Matrix approval room. No arguments: the server reads the room itself and acts only on the owner's own messages, under 24 hours old, each once. Returns per-message results and text to post back |
 | `check_links` | Check links least-recently-checked first; repeated failures a week apart propose `dead`, recovered links propose removing it |
 | `list_proposals` | Pending (or approved / rejected / stale) proposals as before→after diffs, with a summary of new tags |
 | `approve_proposals` | Apply proposals to Linkding; ones whose bookmark changed since are marked stale |
@@ -37,7 +38,7 @@ OAuth proxy, restricted to an allowlist of GitHub usernames.
 | `reject_proposals` | Reject proposals; nothing is written |
 | `reject_tag` | Turn down a new tag everywhere; it can't be proposed again |
 
-The review tools work as a pair of roles: a review agent (connecting with `PROPOSER_TOKEN`) can read bookmarks, take items from the review queue and propose changes; only the owner (GitHub login) can approve them. See `docs/adr/0001-approval-enforced-by-identity.md` and the rules in `src/linkding_mcp/tagging_rules.md`. The scheduled review job, its Hermes config and the approval workflow in chat are in [`docs/review-agent.md`](docs/review-agent.md).
+The review tools work as a pair of roles: a review agent (connecting with `PROPOSER_TOKEN`) can read bookmarks, take items from the review queue and propose changes; only the owner can approve them: in chat (GitHub login), or by replying in the Matrix approval room, which the server reads itself (`docs/adr/0002-matrix-approvals-verified-by-server.md`). See `docs/adr/0001-approval-enforced-by-identity.md` and the rules in `src/linkding_mcp/tagging_rules.md`. The scheduled review job, its Hermes config and the approval workflow in chat are in [`docs/review-agent.md`](docs/review-agent.md).
 
 Bookmarks are matched by numeric id, exact URL, or title/URL substring; ambiguous
 matches return candidates so the model can retry with an id. Adding a URL that is
@@ -75,6 +76,10 @@ testing only.
 | `CONSENT_MODE` | no | `external` (default), `true`, `remember`, `false` — see below |
 | `ALLOWED_CLIENT_REDIRECT_URIS` | no | Redirect-URI patterns clients may register (default: claude.ai callback + localhost) |
 | `PROPOSER_TOKEN` | no | Static bearer token (≥32 chars) for a review agent. It gets the **proposer** role: read tools and `propose_changes` only (or `PROPOSER_TOKEN_FILE`) |
+| `MATRIX_HOMESERVER` | for Matrix approvals | Homeserver base URL, e.g. `https://matrix.example.com` |
+| `MATRIX_ACCESS_TOKEN` | for Matrix approvals | Access token of the server's own read-only Matrix account (or `MATRIX_ACCESS_TOKEN_FILE`) |
+| `MATRIX_APPROVAL_ROOM` | for Matrix approvals | Room ID of the unencrypted approval room, e.g. `!abc:example.com` |
+| `MATRIX_OWNER` | for Matrix approvals | The owner's Matrix ID, e.g. `@you:example.com`. Only this sender's messages can approve. All four `MATRIX_*` settings are needed, or `apply_approval_commands` answers "Matrix approvals not configured" |
 | `HOST` / `PORT` / `MCP_PATH` | no | Bind address (`0.0.0.0`), port (`8000`), path (`/mcp`) |
 | `FASTMCP_HOME` | no | OAuth client-registration storage (`/data` in Docker) |
 | `PROPOSALS_DB` | no | Proposal database path (default `$DATA_DIR` or `$FASTMCP_HOME` + `/proposals.db`, i.e. `/data/proposals.db` in Docker) |

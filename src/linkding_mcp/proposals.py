@@ -22,6 +22,11 @@ from pathlib import Path
 
 PENDING, APPROVED, REJECTED, STALE = "pending", "approved", "rejected", "stale"
 
+# What happened to an approval-room message (processed_messages.outcome).
+APPLIED, REFUSED, CHAT = "applied", "refused", "chat"
+MESSAGE_OUTCOMES = (APPLIED, REFUSED, CHAT)
+MAX_MESSAGE_ERROR = 300
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS proposals (
     id              INTEGER PRIMARY KEY,
@@ -67,6 +72,14 @@ CREATE TABLE IF NOT EXISTS dismissals (
     date_modified TEXT,
     reason        TEXT NOT NULL,
     created_at    TEXT NOT NULL
+);
+-- approval-room messages already handled, so each is acted on at most once
+-- and a refusal is reported once (docs/adr/0002)
+CREATE TABLE IF NOT EXISTS processed_messages (
+    event_id     TEXT PRIMARY KEY,   -- Matrix event ID
+    processed_at TEXT NOT NULL,
+    outcome      TEXT NOT NULL,      -- applied | refused | chat
+    error        TEXT                -- why, for refused
 );
 """
 
@@ -396,6 +409,37 @@ class ProposalStore:
         return [{"checked_at": datetime.fromisoformat(r["checked_at"]),
                  "outcome": r["outcome"], "status": r["status"], "error": r["error"]}
                 for r in reversed(rows)]
+
+    # -- approval-room messages --
+
+    def processed_messages(self, event_ids: Iterable[str]) -> set[str]:
+        """Of the given Matrix event IDs, the ones already recorded."""
+        wanted = list(set(event_ids))
+        with self._db() as conn:
+            return {r[0] for r in conn.execute(
+                "SELECT event_id FROM processed_messages WHERE event_id IN "
+                f"({','.join('?' * len(wanted))})", wanted)}
+
+    def record_message(self, event_id: str, outcome: str,
+                       error: str | None = None) -> bool:
+        """Record an approval-room message as handled (applied | refused | chat).
+        False when it was already recorded, and then nothing changes: the caller
+        must not act on it."""
+        if outcome not in MESSAGE_OUTCOMES:
+            raise ValueError(outcome)
+        with self._db() as conn:
+            cur = conn.execute(
+                "INSERT OR IGNORE INTO processed_messages (event_id, processed_at, "
+                "outcome, error) VALUES (?,?,?,?)",
+                (event_id, _now(), outcome, error[:MAX_MESSAGE_ERROR] if error else None))
+            return cur.rowcount == 1
+
+    def message_record(self, event_id: str) -> dict | None:
+        """{event_id, processed_at, outcome, error} for a recorded message."""
+        with self._db() as conn:
+            row = conn.execute("SELECT * FROM processed_messages WHERE event_id=?",
+                               (event_id,)).fetchone()
+        return dict(row) if row else None
 
     @staticmethod
     def _public(row: sqlite3.Row) -> dict:

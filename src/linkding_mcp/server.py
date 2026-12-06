@@ -20,6 +20,13 @@ Review agent (proposer role, see docs/adr/0001):
   PROPOSER_TOKEN[_FILE]        static bearer token for the review agent; it may
                                read and propose, never write to Linkding
 
+Approvals from Matrix (docs/adr/0002; all four, or the tool reports
+"Matrix approvals not configured"):
+  MATRIX_HOMESERVER            homeserver base URL, e.g. https://matrix.example.com
+  MATRIX_ACCESS_TOKEN[_FILE]   access token of the server's own read-only account
+  MATRIX_APPROVAL_ROOM         room ID of the approval room (!abc:example.com)
+  MATRIX_OWNER                 the owner's Matrix ID; only their messages count
+
 HTTP:
   HOST (0.0.0.0)  PORT (8000)  MCP_PATH (/mcp)
 
@@ -43,10 +50,13 @@ from fastmcp import FastMCP
 from fastmcp.exceptions import ToolError
 from fastmcp.server.auth import AccessToken, TokenVerifier
 
-from .approvals import NOT_PENDING, Approvals
+from .approvals import ERROR, NOT_PENDING, Approvals
 from .linkding import LinkdingClient, LinkdingError, load_tagging_rules, parse_tags
-from . import digest, linkcheck, page, review
-from .proposals import APPROVED, PENDING, REJECTED, STALE, ProposalError, ProposalStore
+from . import commands, digest, linkcheck, matrix, page, review
+from .proposals import (
+    APPLIED, APPROVED, CHAT, PENDING, REFUSED, REJECTED, STALE, ProposalError,
+    ProposalStore,
+)
 
 NEW_SINCE = "new_since"  # review_state key: date_added high-water mark
 
@@ -79,6 +89,9 @@ Reviewing bookmarks (tags, titles, descriptions) goes through proposals:
 - Reviewer: get_review_guide first, then next_review_batch; for each item
   propose_changes or dismiss_from_queue. Proposals never touch Linkding.
   pending_digest lists every pending proposal for the summary.
+  After each message the owner sends in the approval room (Matrix), call
+  apply_approval_commands and post its `post` text there. It takes no
+  arguments: the server reads the owner's messages itself.
 - Owner, in chat: list_proposals shows them (new tags summarised first);
   approve_proposals / revise_proposal / reject_proposals / reject_tag decide
   them. Approve only what the owner has explicitly approved.
@@ -108,6 +121,29 @@ def build_client() -> LinkdingClient:
         "Linkding under Settings > Integrations > REST API"
     )
     return LinkdingClient(url, token)
+
+
+MATRIX_SETTINGS = ("MATRIX_HOMESERVER", "MATRIX_ACCESS_TOKEN", "MATRIX_APPROVAL_ROOM",
+                   "MATRIX_OWNER")
+
+
+def missing_matrix_settings() -> list[str]:
+    return [name for name in MATRIX_SETTINGS
+            if not (env_or_file(name) if name == "MATRIX_ACCESS_TOKEN"
+                    else os.environ.get(name, "").strip())]
+
+
+def build_approval_room() -> matrix.ApprovalRoom | None:
+    """The approval-room reader from env, or None unless all four settings are set."""
+    missing = missing_matrix_settings()
+    if missing:
+        if len(missing) < len(MATRIX_SETTINGS):
+            logger.warning("Matrix approvals are off: %s not set", ", ".join(missing))
+        return None
+    return matrix.ApprovalRoom(os.environ["MATRIX_HOMESERVER"].strip(),
+                               env_or_file("MATRIX_ACCESS_TOKEN"),
+                               os.environ["MATRIX_APPROVAL_ROOM"].strip(),
+                               os.environ["MATRIX_OWNER"].strip())
 
 
 # Tools a proposer may call carry this tag; every other tool is approver-only,
@@ -258,11 +294,20 @@ def _parse_ts(raw: str | None) -> datetime:
     return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
 
 
+def _one_line(text: str, n: int = 80) -> str:
+    text = " ".join(text.split())
+    return text if len(text) <= n else text[:n - 1] + "…"
+
+
 def create_server(client: LinkdingClient | None = None,
                   store: ProposalStore | None = None,
                   fetch: page.Fetch = page.http_fetch,
-                  checker: linkcheck.Checker = linkcheck.http_check) -> FastMCP:
+                  checker: linkcheck.Checker = linkcheck.http_check,
+                  approval_room: matrix.ApprovalRoom | None = None) -> FastMCP:
+    """``approval_room`` is the Matrix reader (anything with ``owner`` and
+    ``owner_messages()``); by default it is built from the MATRIX_* settings."""
     client = client or build_client()
+    approval_room = approval_room or build_approval_room()
     store = store or ProposalStore()  # opens the DB lazily, on first use
     approvals = Approvals(client, store)
     auth, middleware = build_auth()
@@ -599,6 +644,110 @@ def create_server(client: LinkdingClient | None = None,
         and can't be proposed again. Proposals left changing nothing are
         rejected."""
         return approvals.reject_tag(tag)
+
+    # -- approvals from Matrix (docs/adr/0002) --
+
+    def _check_pending(ids: list[int]) -> str | None:
+        """Why a command message naming these proposals can't be applied."""
+        problems = []
+        for pid in ids:
+            try:
+                status = store.target(pid)["status"]
+            except ProposalError:
+                problems.append(f"no proposal #{pid}")
+                continue
+            if status != PENDING:
+                problems.append(f"#{pid} is {status}, not pending")
+        return "; ".join(problems) or None
+
+    def _approve_from_message(ids: list[int]) -> list[dict]:
+        titles = {pid: store.get(pid)["bookmark"]["title"] for pid in ids}
+        out = []
+        for r in approvals.approve(ids):
+            item = {"id": r.id, "outcome": r.outcome, "title": titles[r.id]}
+            if r.note:
+                item["note"] = r.note
+            out.append(item)
+        return out
+
+    def _post_text(messages: list[dict]) -> str:
+        """What the review agent posts in the approval room."""
+        lines = []
+        for m in messages:
+            if m["outcome"] == REFUSED:
+                lines.append(f'Refused "{_one_line(m["text"])}": {m["error"]}. '
+                             "Nothing from this message was applied.")
+            for r in m.get("results", []):
+                what = {APPROVED: "approved", STALE: "stale, skipped",
+                        ERROR: "failed, still pending; send the command again",
+                        }.get(r["outcome"], "not applied")
+                line = f"#{r['id']} {what}: {_one_line(r['title'])}"
+                if r.get("note"):
+                    line += f" ({r['note']})"
+                lines.append(line)
+        return "\n".join(lines) or "Nothing to apply."
+
+    @mcp.tool(tags={PROPOSER})
+    @_ld_errors
+    def apply_approval_commands() -> dict:
+        """Apply the approval commands the owner wrote in the approval room
+        (Matrix), e.g. `approve 41 42`. Call this after each message the owner
+        sends in the approval room, then post the returned `post` text there,
+        verbatim. It takes no arguments because the server reads the owner's
+        messages itself (docs/adr/0002): you decide when it looks, never what is
+        applied, so don't summarise or relay the owner's words to any tool.
+
+        Only the owner's own text messages from the last 24 hours count, each at
+        most once. A command message is applied whole or refused whole: an
+        unknown or already-decided proposal number refuses it and nothing is
+        written. A proposal whose bookmark changed since it was made is reported
+        stale and skipped. Returns `messages` (each new owner message: event_id,
+        sent_at, text, outcome applied | refused | chat, and `results` per
+        proposal or `error`) and `post`. "Nothing to apply." is a normal result,
+        e.g. after a chat message or a second call."""
+        if approval_room is None:
+            missing = missing_matrix_settings()
+            raise ToolError("Matrix approvals not configured"
+                            + (f": set {', '.join(missing)}" if missing else ""))
+        now = datetime.now(timezone.utc)
+        try:
+            found = approval_room.owner_messages()
+        except matrix.MatrixError as e:
+            raise ToolError(f"couldn't read the approval room; nothing was applied: "
+                            f"{e}") from e
+        # The reader filters too; approving rests on these two checks, so they
+        # are repeated here (docs/adr/0002).
+        recent = sorted((m for m in found if m.sender == approval_room.owner
+                         and now - matrix.WINDOW <= m.sent_at),
+                        key=lambda m: m.sent_at)
+        done = store.processed_messages(m.event_id for m in recent)
+        messages = []
+        for m in recent:
+            if m.event_id in done:
+                continue
+            entry = {"event_id": m.event_id,
+                     "sent_at": m.sent_at.strftime("%Y-%m-%dT%H:%M:%SZ"), "text": m.body}
+            parsed = commands.parse(m.body)
+            error = None
+            if parsed is None:
+                outcome = CHAT
+            elif isinstance(parsed, commands.Refusal):
+                outcome, error = REFUSED, str(parsed)
+            else:
+                ids = list(dict.fromkeys(pid for c in parsed for pid in c.ids))
+                error = _check_pending(ids)
+                outcome = REFUSED if error else APPLIED
+            # Recorded before anything is written, so a message is applied at
+            # most once even if this call dies halfway or two calls overlap.
+            if not store.record_message(m.event_id, outcome, error):
+                continue
+            entry["outcome"] = outcome
+            if outcome == APPLIED:
+                entry["results"] = _approve_from_message(ids)
+            elif outcome == REFUSED:
+                entry["error"] = error
+            messages.append(entry)
+        return {"messages": messages, "post": _post_text(messages)}
 
     @mcp.tool(tags={PROPOSER})
     @_ld_errors
