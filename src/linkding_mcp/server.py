@@ -45,7 +45,7 @@ from fastmcp.server.auth import AccessToken, TokenVerifier
 
 from .linkding import (LinkdingClient, LinkdingError, NotFoundError, load_tagging_rules,
                        parse_tags)
-from . import linkcheck, page, review
+from . import digest, linkcheck, page, review
 from .proposals import APPROVED, PENDING, STALE, ProposalError, ProposalStore
 
 NEW_SINCE = "new_since"  # review_state key: date_added high-water mark
@@ -78,6 +78,7 @@ Conventions:
 Reviewing bookmarks (tags, titles, descriptions) goes through proposals:
 - Reviewer: get_review_guide first, then next_review_batch; for each item
   propose_changes or dismiss_from_queue. Proposals never touch Linkding.
+  pending_digest lists every pending proposal for the summary.
 - Owner, in chat: list_proposals shows them (new tags summarised first);
   approve_proposals / revise_proposal / reject_proposals / reject_tag decide
   them. Approve only what the owner has explicitly approved.
@@ -452,6 +453,17 @@ def create_server(client: LinkdingClient | None = None,
         e.g. its short title is actually right, or there is nothing to write a
         description from. It returns to the queue if the bookmark changes."""
         return store.dismiss(client.find_bookmark(match), reason)
+
+    @mcp.tool(tags={PROPOSER})
+    def pending_digest(limit: int = 30) -> str:
+        """Every pending proposal as ready-to-post text, by proposal number:
+        `#n title: changes`, proposals adding new tags first, newest first, at
+        most `limit` lines plus the total pending count and a reply hint. End the
+        review summary with this text verbatim."""
+        if not 1 <= limit <= 100:
+            raise ToolError("limit must be 1-100")
+        pending, _ = store.list(PENDING, -1)  # SQLite LIMIT -1: no limit
+        return digest.render(pending, store.pending_new_tags(), limit)
 
     @mcp.tool(tags={PROPOSER})
     @_ld_errors

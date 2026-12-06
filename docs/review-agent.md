@@ -28,6 +28,8 @@ proposal in a separate chat.
 4. Finish with a short summary: proposals made (and how many add new tags,
    naming them), bookmarks dismissed, link-check results, and what is left in
    the queue. If nothing was proposed, say so in one line.
+5. Call pending_digest and end the summary with its text verbatim, unchanged,
+   so the owner can reply by proposal number.
 
 Don't guess. A bookmark you can't classify with confidence is better dismissed
 with a reason than tagged wrongly.
