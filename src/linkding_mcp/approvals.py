@@ -11,6 +11,7 @@ ProposalError, as the store does.
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass
 
 from .linkding import LinkdingClient, LinkdingError, NotFoundError
@@ -95,10 +96,22 @@ class Approvals:
         return out
 
     def revise(self, proposal_id: int, tags: list[str] | None = None,
-               title: str | None = None, description: str | None = None) -> dict:
-        """Change a pending proposal (see ProposalStore.revise); returns it."""
-        return self.store.revise(proposal_id, self.client.taxonomy(), tags=tags,
+               title: str | None = None, description: str | None = None,
+               taxonomy: Iterable[str] | None = None) -> dict:
+        """Change a pending proposal (see ProposalStore.revise); returns it.
+        ``taxonomy`` defaults to Linkding's current one."""
+        return self.store.revise(proposal_id, self._taxonomy(taxonomy), tags=tags,
                                  title=title, description=description)
+
+    def check_revise(self, proposal_id: int, tags: list[str] | None = None,
+                     title: str | None = None, description: str | None = None,
+                     taxonomy: Iterable[str] | None = None) -> None:
+        """Raise the ProposalError ``revise`` would; nothing is written."""
+        self.store.check_revision(proposal_id, self._taxonomy(taxonomy), tags=tags,
+                                  title=title, description=description)
+
+    def _taxonomy(self, taxonomy: Iterable[str] | None) -> Iterable[str]:
+        return self.client.taxonomy() if taxonomy is None else taxonomy
 
     def reject_tag(self, tag: str) -> dict:
         """Ban a new tag: strip it from every pending proposal, rejecting those
