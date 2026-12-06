@@ -11,10 +11,13 @@ ProposalError, as the store does.
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass
 
 from .linkding import LinkdingClient, LinkdingError, NotFoundError
-from .proposals import APPROVED, PENDING, REJECTED, STALE, ProposalError, ProposalStore
+from .proposals import (
+    APPROVED, PENDING, REJECTED, STALE, ProposalError, ProposalStore, normalize_tags,
+)
 
 # Result outcomes beyond the proposal statuses approved / rejected / stale.
 NOT_FOUND, NOT_PENDING, ERROR = "not_found", "not_pending", "error"
@@ -95,12 +98,36 @@ class Approvals:
         return out
 
     def revise(self, proposal_id: int, tags: list[str] | None = None,
-               title: str | None = None, description: str | None = None) -> dict:
-        """Change a pending proposal (see ProposalStore.revise); returns it."""
-        return self.store.revise(proposal_id, self.client.taxonomy(), tags=tags,
+               title: str | None = None, description: str | None = None,
+               taxonomy: Iterable[str] | None = None) -> dict:
+        """Change a pending proposal (see ProposalStore.revise); returns it.
+        ``taxonomy`` defaults to Linkding's current one."""
+        return self.store.revise(proposal_id, self._taxonomy(taxonomy), tags=tags,
                                  title=title, description=description)
 
-    def reject_tag(self, tag: str) -> dict:
+    def check_revise(self, proposal_id: int, tags: list[str] | None = None,
+                     title: str | None = None, description: str | None = None,
+                     taxonomy: Iterable[str] | None = None) -> None:
+        """Raise the ProposalError ``revise`` would; nothing is written."""
+        self.store.check_revision(proposal_id, self._taxonomy(taxonomy), tags=tags,
+                                  title=title, description=description)
+
+    def _taxonomy(self, taxonomy: Iterable[str] | None) -> Iterable[str]:
+        return self.client.taxonomy() if taxonomy is None else taxonomy
+
+    def reject_tag(self, tag: str, taxonomy: Iterable[str] | None = None) -> dict:
         """Ban a new tag: strip it from every pending proposal, rejecting those
-        left changing nothing. Returns {tag, revised: [ids], rejected: [ids]}."""
+        left changing nothing. Returns {tag, revised: [ids], rejected: [ids]}.
+        Raises ProposalError for a tag already in use (see ``check_reject_tag``)."""
+        self.check_reject_tag(tag, taxonomy)
         return self.store.reject_tag(tag)
+
+    def check_reject_tag(self, tag: str, taxonomy: Iterable[str] | None = None) -> None:
+        """Raise ProposalError when ``tag`` can't be banned: only a new tag can
+        be. Stripping a tag bookmarks already carry from proposals' full tag
+        lists would make approving them remove it from those bookmarks."""
+        tag = (normalize_tags([tag]) or [""])[0]
+        if tag in {t.lower() for t in self._taxonomy(taxonomy)}:
+            raise ProposalError(f"{tag} is an existing tag, not a new one; "
+                                "edit the proposal instead")
+

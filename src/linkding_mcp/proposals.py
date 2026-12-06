@@ -261,6 +261,25 @@ class ProposalStore:
                description: str | None = None) -> dict:
         """Change a pending proposal. Given fields replace the proposed values;
         "" for title/description drops that change; omitted fields keep theirs."""
+        target, title, description, new_tags = self._revision(
+            proposal_id, taxonomy, tags, title, description)
+        with self._db() as conn:
+            conn.execute("UPDATE proposals SET tags_json=?, title=?, description=?, "
+                         "new_tags_json=? WHERE id=?",
+                         (json.dumps(target) if target is not None else None,
+                          title, description, json.dumps(new_tags), proposal_id))
+            return self._public(self._row(conn, proposal_id))
+
+    def check_revision(self, proposal_id: int, taxonomy: Iterable[str],
+                       tags: list[str] | None = None, title: str | None = None,
+                       description: str | None = None) -> None:
+        """Raise the ProposalError ``revise`` would, without writing anything."""
+        self._revision(proposal_id, taxonomy, tags, title, description)
+
+    def _revision(self, proposal_id: int, taxonomy: Iterable[str],
+                  tags: list[str] | None, title: str | None,
+                  description: str | None):
+        """What ``revise`` would store: (target_tags, title, description, new_tags)."""
         with self._db() as conn:
             row = self._row(conn, proposal_id)
         if row["status"] != PENDING:
@@ -271,16 +290,10 @@ class ProposalStore:
         title = row["title"] if title is None else (title or before["title"])
         description = (row["description"] if description is None
                        else (description or before["description"]))
-        target, title, description, new_tags = self._resolve(
+        return self._resolve(
             row["bookmark_id"], before, taxonomy, tags,
             None if title == before["title"] else title,
             None if description == before["description"] else description)
-        with self._db() as conn:
-            conn.execute("UPDATE proposals SET tags_json=?, title=?, description=?, "
-                         "new_tags_json=? WHERE id=?",
-                         (json.dumps(target) if target is not None else None,
-                          title, description, json.dumps(new_tags), proposal_id))
-            return self._public(self._row(conn, proposal_id))
 
     def decide(self, proposal_id: int, status: str, note: str | None = None) -> dict:
         """Move a pending proposal to approved / rejected / stale."""
@@ -311,22 +324,44 @@ class ProposalStore:
             rows = conn.execute("SELECT * FROM proposals WHERE status='pending'").fetchall()
         revised, rejected = [], []
         for row in rows:
-            if row["tags_json"] is None or tag not in json.loads(row["tags_json"]):
+            left = self._without_tags(row, {tag})
+            if left is None:
                 continue
-            remaining = [t for t in json.loads(row["tags_json"]) if t != tag]
-            before = json.loads(row["before_json"])
-            no_tag_change = set(remaining) == {t.lower() for t in before["tags"]}
-            if no_tag_change and row["title"] is None and row["description"] is None:
+            if left is False:
                 self.decide(row["id"], REJECTED, f"only change was rejected tag {tag!r}")
                 rejected.append(row["id"])
                 continue
-            new_tags = [t for t in json.loads(row["new_tags_json"]) if t != tag]
             with self._db() as conn:
                 conn.execute("UPDATE proposals SET tags_json=?, new_tags_json=? WHERE id=?",
-                             (None if no_tag_change else json.dumps(remaining),
-                              json.dumps(new_tags), row["id"]))
+                             (*left, row["id"]))
             revised.append(row["id"])
         return {"tag": tag, "revised": revised, "rejected": rejected}
+
+    def tag_ban_effect(self, tags: Iterable[str]) -> tuple[set[int], set[int]]:
+        """What ``reject_tag`` for all of ``tags`` would do to the pending
+        proposals, without writing anything: (ids revised, ids rejected)."""
+        tags = set(normalize_tags(list(tags)))
+        with self._db() as conn:
+            rows = conn.execute("SELECT * FROM proposals WHERE status='pending'").fetchall()
+        effect = {row["id"]: self._without_tags(row, tags) for row in rows}
+        return ({pid for pid, left in effect.items() if left},
+                {pid for pid, left in effect.items() if left is False})
+
+    @staticmethod
+    def _without_tags(row: sqlite3.Row, tags: set[str]) -> tuple | bool | None:
+        """A pending proposal with ``tags`` stripped from its target: None when it
+        has none of them, False when it would change nothing, else its new
+        (tags_json, new_tags_json)."""
+        target = json.loads(row["tags_json"]) if row["tags_json"] is not None else []
+        if not tags & set(target):
+            return None
+        remaining = [t for t in target if t not in tags]
+        before = json.loads(row["before_json"])
+        no_tag_change = set(remaining) == {t.lower() for t in before["tags"]}
+        if no_tag_change and row["title"] is None and row["description"] is None:
+            return False
+        new_tags = [t for t in json.loads(row["new_tags_json"]) if t not in tags]
+        return (None if no_tag_change else json.dumps(remaining), json.dumps(new_tags))
 
     def pending_bookmark_ids(self) -> set[int]:
         with self._db() as conn:

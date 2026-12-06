@@ -52,7 +52,7 @@ from fastmcp.server.auth import AccessToken, TokenVerifier
 
 from .approvals import ERROR, NOT_PENDING, Approvals
 from .linkding import LinkdingClient, LinkdingError, load_tagging_rules, parse_tags
-from . import commands, digest, linkcheck, matrix, page, review
+from . import command_messages, commands, digest, linkcheck, matrix, page, review
 from .proposals import (
     APPLIED, APPROVED, CHAT, PENDING, REFUSED, REJECTED, STALE, ProposalError,
     ProposalStore,
@@ -91,7 +91,10 @@ Reviewing bookmarks (tags, titles, descriptions) goes through proposals:
   pending_digest lists every pending proposal for the summary.
   After each message the owner sends in the approval room (Matrix), call
   apply_approval_commands and post its `post` text there. It takes no
-  arguments: the server reads the owner's messages itself.
+  arguments: the server reads the owner's messages itself. There the owner
+  decides with approval commands, one per line: approve 41 42 · approve all ·
+  reject 43 reason · no tag gizmos · 42 tags: a, b · 42 title: text ·
+  42 description: text. Anything else they write is chat.
 - Owner, in chat: list_proposals shows them (new tags summarised first);
   approve_proposals / revise_proposal / reject_proposals / reject_tag decide
   them. Approve only what the owner has explicitly approved.
@@ -642,45 +645,47 @@ def create_server(client: LinkdingClient | None = None,
     def reject_tag(tag: str) -> dict:
         """Turn down a proposed new tag: it is removed from every pending proposal
         and can't be proposed again. Proposals left changing nothing are
-        rejected."""
+        rejected. A tag already in use on a bookmark is refused."""
         return approvals.reject_tag(tag)
 
     # -- approvals from Matrix (docs/adr/0002) --
 
-    def _check_pending(ids: list[int]) -> str | None:
-        """Why a command message naming these proposals can't be applied."""
-        problems = []
-        for pid in ids:
-            try:
-                status = store.target(pid)["status"]
-            except ProposalError:
-                problems.append(f"no proposal #{pid}")
-                continue
-            if status != PENDING:
-                problems.append(f"#{pid} is {status}, not pending")
-        return "; ".join(problems) or None
-
-    def _approve_from_message(ids: list[int]) -> list[dict]:
-        titles = {pid: store.get(pid)["bookmark"]["title"] for pid in ids}
-        out = []
-        for r in approvals.approve(ids):
-            item = {"id": r.id, "outcome": r.outcome, "title": titles[r.id]}
-            if r.note:
-                item["note"] = r.note
-            out.append(item)
-        return out
-
     def _post_text(messages: list[dict]) -> str:
         """What the review agent posts in the approval room."""
+        def numbers(ids: list[int]) -> str:
+            return " ".join(f"#{pid}" for pid in ids)
+
         lines = []
         for m in messages:
             if m["outcome"] == REFUSED:
                 lines.append(f'Refused "{_one_line(m["text"])}": {m["error"]}. '
                              "Nothing from this message was applied.")
             for r in m.get("results", []):
-                what = {APPROVED: "approved", STALE: "stale, skipped",
+                if r["outcome"] == command_messages.TAG_BANNED:
+                    effects = [f"{what} {numbers(r[what])}"
+                               for what in ("revised", "rejected") if r[what]]
+                    lines.append(f"tag {r['tag']} banned: "
+                                 + (", ".join(effects) or "no pending proposal used it"))
+                    continue
+                if r["outcome"] == command_messages.FAILED_PARTWAY:
+                    lines.append(f'Failed partway through "{_one_line(m["text"])}": '
+                                 f"{r['note']}. Check the pending proposals.")
+                    continue
+                if r["outcome"] == command_messages.NOTHING_PENDING:
+                    lines.append("approve all: nothing was pending before your message")
+                    continue
+                if r["outcome"] == command_messages.LEFT_PENDING:
+                    lines.append(f"{numbers(r['ids'])} left pending: created after "
+                                 "your message")
+                    continue
+                what = {APPROVED: "approved", REJECTED: "rejected",
+                        STALE: "stale, skipped",
                         ERROR: "failed, still pending; send the command again",
                         }.get(r["outcome"], "not applied")
+                if r["outcome"] == APPROVED and r.get("revised"):
+                    what = "revised, approved"
+                if r.get("reason"):
+                    what += f" ({_one_line(r['reason'], 60)})"
                 line = f"#{r['id']} {what}: {_one_line(r['title'])}"
                 if r.get("note"):
                     line += f" ({r['note']})"
@@ -691,20 +696,44 @@ def create_server(client: LinkdingClient | None = None,
     @_ld_errors
     def apply_approval_commands() -> dict:
         """Apply the approval commands the owner wrote in the approval room
-        (Matrix), e.g. `approve 41 42`. Call this after each message the owner
-        sends in the approval room, then post the returned `post` text there,
-        verbatim. It takes no arguments because the server reads the owner's
-        messages itself (docs/adr/0002): you decide when it looks, never what is
-        applied, so don't summarise or relay the owner's words to any tool.
+        (Matrix). Call this after each message the owner sends in the approval
+        room, then post the returned `post` text there, verbatim. It takes no
+        arguments because the server reads the owner's messages itself
+        (docs/adr/0002): you decide when it looks, never what is applied, so
+        don't summarise or relay the owner's words to any tool.
+
+        The owner writes one command per line (verbs in any case, proposal
+        numbers as 41 or #41):
+          approve 41 42             approve those proposals
+          approve all               every pending proposal created before the
+                                    message was sent, except ones it rejects
+          reject 43 44 not a guide  reject, with an optional reason; a reason
+                                    with a number in it goes after a colon
+                                    (reject 43 44: 3 broken links)
+          no tag gizmos             ban a new tag: removed from every pending
+                                    proposal, never proposed again (a tag
+                                    already in use can't be banned)
+          42 tags: homelab, linux   revise the proposal (as revise_proposal),
+          42 title: New title       then approve it; lines for the same
+          42 description: Text      proposal combine
+        A message whose first line starts with one of these is a command
+        message; anything else is chat and is skipped.
 
         Only the owner's own text messages from the last 24 hours count, each at
-        most once. A command message is applied whole or refused whole: an
-        unknown or already-decided proposal number refuses it and nothing is
-        written. A proposal whose bookmark changed since it was made is reported
-        stale and skipped. Returns `messages` (each new owner message: event_id,
-        sent_at, text, outcome applied | refused | chat, and `results` per
-        proposal or `error`) and `post`. "Nothing to apply." is a normal result,
-        e.g. after a chat message or a second call."""
+        most once. A command message is applied whole or refused whole: a line
+        that doesn't parse, an unknown or already-decided proposal number, a
+        proposal both approved and rejected, or a revision revise_proposal would
+        refuse, refuses it, naming the line, and nothing is written. A proposal
+        whose bookmark changed since it was made is reported stale and skipped.
+        Returns `messages` (each new owner message: event_id, sent_at, text,
+        outcome applied | refused | chat, and `results` or `error`) and `post`.
+        Each result is a proposal (id, title, outcome approved | rejected |
+        stale | error, and reason / revised / note), a tag ban (outcome
+        tag_banned, tag, revised and rejected ids), what `approve all` left
+        (nothing_pending; left_pending with the ids created after the message),
+        or failed_partway when applying broke off (check the pending proposals).
+        "Nothing to apply." is a normal result, e.g. after a chat message or a
+        second call."""
         if approval_room is None:
             missing = missing_matrix_settings()
             raise ToolError("Matrix approvals not configured"
@@ -727,23 +756,44 @@ def create_server(client: LinkdingClient | None = None,
                 continue
             entry = {"event_id": m.event_id,
                      "sent_at": m.sent_at.strftime("%Y-%m-%dT%H:%M:%SZ"), "text": m.body}
-            parsed = commands.parse(m.body)
-            error = None
+            error = planned = None
+            try:
+                parsed = commands.parse(m.body)
+            except Exception as e:
+                logger.exception("parsing approval message %s", m.event_id)
+                parsed = commands.Refusal(1, _one_line(m.body),
+                                          f"internal error: {type(e).__name__}: {e}")
             if parsed is None:
                 outcome = CHAT
             elif isinstance(parsed, commands.Refusal):
                 outcome, error = REFUSED, str(parsed)
             else:
-                ids = list(dict.fromkeys(pid for c in parsed for pid in c.ids))
-                error = _check_pending(ids)
-                outcome = REFUSED if error else APPLIED
+                # The whole message is checked before anything is written.
+                try:
+                    planned = command_messages.plan(parsed, approvals)
+                    outcome = APPLIED
+                except command_messages.Refused as e:
+                    outcome, error = REFUSED, str(e)
+                except Exception as e:
+                    # Refused, not raised: an error here would otherwise come
+                    # back on every call and block the owner's later messages.
+                    logger.exception("checking approval message %s", m.event_id)
+                    outcome, error = REFUSED, f"internal error: {type(e).__name__}: {e}"
             # Recorded before anything is written, so a message is applied at
             # most once even if this call dies halfway or two calls overlap.
             if not store.record_message(m.event_id, outcome, error):
                 continue
             entry["outcome"] = outcome
-            if outcome == APPLIED:
-                entry["results"] = _approve_from_message(ids)
+            if planned is not None:
+                try:
+                    entry["results"] = command_messages.apply(planned, m.sent_at,
+                                                              approvals)
+                except Exception as e:
+                    # The message is recorded, so it won't be applied again:
+                    # say that it broke off, and go on to the next message.
+                    logger.exception("applying approval message %s", m.event_id)
+                    entry["results"] = [{"outcome": command_messages.FAILED_PARTWAY,
+                                         "note": f"{type(e).__name__}: {e}"}]
             elif outcome == REFUSED:
                 entry["error"] = error
             messages.append(entry)

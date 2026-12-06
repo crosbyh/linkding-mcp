@@ -30,7 +30,7 @@ OAuth proxy, restricted to an allowlist of GitHub usernames.
 | `dismiss_from_queue` | Leave a bookmark alone; it returns to the queue only if it changes |
 | `fetch_page_info` | A page's real title / description / excerpt, via Reddit or YouTube oEmbed, the live page, Linkding's snapshot or the Internet Archive; flags bot walls |
 | `pending_digest` | Every pending proposal as ready-to-post text (`#n title: changes`, new tags first) with the total and a reply hint; ends the review summary |
-| `apply_approval_commands` | Apply the approval commands (`approve 41 42`) the owner wrote in the Matrix approval room. No arguments: the server reads the room itself and acts only on the owner's own messages, under 24 hours old, each once. Returns per-message results and text to post back |
+| `apply_approval_commands` | Apply the approval commands (`approve 41 42`, `approve all`, `reject 43 reason`, `no tag gizmos`, `42 tags: a, b`; see [Approval commands](#approval-commands)) the owner wrote in the Matrix approval room. No arguments: the server reads the room itself and acts only on the owner's own messages, under 24 hours old, each once. Returns per-message results and text to post back |
 | `check_links` | Check links least-recently-checked first; repeated failures a week apart propose `dead`, recovered links propose removing it |
 | `list_proposals` | Pending (or approved / rejected / stale) proposals as before→after diffs, with a summary of new tags |
 | `approve_proposals` | Apply proposals to Linkding; ones whose bookmark changed since are marked stale |
@@ -39,6 +39,29 @@ OAuth proxy, restricted to an allowlist of GitHub usernames.
 | `reject_tag` | Turn down a new tag everywhere; it can't be proposed again |
 
 The review tools work as a pair of roles: a review agent (connecting with `PROPOSER_TOKEN`) can read bookmarks, take items from the review queue and propose changes; only the owner can approve them: in chat (GitHub login), or by replying in the Matrix approval room, which the server reads itself (`docs/adr/0002-matrix-approvals-verified-by-server.md`). See `docs/adr/0001-approval-enforced-by-identity.md` and the rules in `src/linkding_mcp/tagging_rules.md`. The scheduled review job, its Hermes config and the approval workflow in chat are in [`docs/review-agent.md`](docs/review-agent.md).
+
+### Approval commands
+
+What the owner can reply in the approval room. One command per line, blank lines
+ignored, verbs in any case, proposal numbers written `41` or `#41`:
+
+| Command | Effect |
+|---|---|
+| `approve 41 42` | Approve those proposals |
+| `approve all` | Approve every pending proposal created before the message was sent (never one created after), except ones the same message rejects |
+| `reject 43 44 not a guide` | Reject; the text after the numbers is an optional reason. A reason with a number or `#` in it needs a colon first: `reject 43 44: 3 broken links` |
+| `no tag gizmos` | Ban a new tag (one already in use on a bookmark is refused): removed from every pending proposal (those left changing nothing are rejected) and never proposed again |
+| `42 tags: homelab, linux` | Revise the proposal's full tag list, then approve it |
+| `42 title: New title` / `42 description: Text` | Revise, then approve. Empty text keeps the bookmark's current title / description. Several lines for one proposal combine |
+
+A message is a **command message** when its first line starts with `approve`,
+`reject`, `no tag`, or a number followed by `tags:` / `title:` / `description:`.
+Anything else ("no thanks", "42 is my favourite number") is chat and is skipped.
+A command message is applied whole or not at all: it is checked completely before
+anything is written, and a line that doesn't parse, an unknown or already-decided
+proposal number, a proposal both approved and rejected, or a revision
+`revise_proposal` would refuse, refuses the message, naming the line and the
+reason. Refused and chat messages are reported once.
 
 Bookmarks are matched by numeric id, exact URL, or title/URL substring; ambiguous
 matches return candidates so the model can retry with an id. Adding a URL that is
