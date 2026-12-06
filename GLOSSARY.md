@@ -30,3 +30,18 @@ bookmarks directly.
 
 **Tagging rules**: `src/linkding_mcp/tagging_rules.md`, served to agents by the
 server.
+
+**Approval room**: the unencrypted Matrix room where review summaries arrive and
+the owner replies to approve. The server reads the owner's replies there itself,
+so it never relies on the review agent's account of what the owner said.
+_Avoid_: home room (Hermes's general room, which is encrypted)
+
+**Approval command**: a line the owner writes in the approval room that approves,
+rejects, revises or bans a tag, e.g. `approve 41 42`, `reject 43 not a guide`,
+`no tag gizmos`, `42 tags: homelab, linux`. A message whose first word is a
+command is a **command message**; the server applies it whole or not at all.
+Anything else in the room is chat.
+
+**Proposal number**: the `#41` that identifies a proposal in summaries and
+approval commands. Not a bookmark ID.
+_Avoid_: bookmark number, item number
