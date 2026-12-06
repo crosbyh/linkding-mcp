@@ -207,6 +207,17 @@ class ProposalStore:
             raise ProposalError(f"no proposal #{proposal_id}")
         return self._public(row)
 
+    def target(self, proposal_id: int) -> dict:
+        """What approving would write: the proposal's status, bookmark id and
+        ``base_modified``, and its stored target ``tags`` (full list), ``title``
+        and ``description``, each None when that field is unchanged."""
+        with self._db() as conn:
+            row = self._row(conn, proposal_id)
+        return {"id": row["id"], "status": row["status"],
+                "bookmark_id": row["bookmark_id"], "base_modified": row["base_modified"],
+                "tags": json.loads(row["tags_json"]) if row["tags_json"] is not None else None,
+                "title": row["title"], "description": row["description"]}
+
     def _row(self, conn: sqlite3.Connection, proposal_id: int) -> sqlite3.Row:
         row = conn.execute("SELECT * FROM proposals WHERE id=?", (proposal_id,)).fetchone()
         if row is None:
