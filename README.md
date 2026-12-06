@@ -49,8 +49,8 @@ ignored, verbs in any case, proposal numbers written `41` or `#41`:
 |---|---|
 | `approve 41 42` | Approve those proposals |
 | `approve all` | Approve every pending proposal created before the message was sent (never one created after), except ones the same message rejects |
-| `reject 43 44 not a guide` | Reject; the text after the numbers is an optional reason |
-| `no tag gizmos` | Ban a tag: removed from every pending proposal (those left changing nothing are rejected) and never proposed again |
+| `reject 43 44 not a guide` | Reject; the text after the numbers is an optional reason. A reason with a number or `#` in it needs a colon first: `reject 43 44: 3 broken links` |
+| `no tag gizmos` | Ban a new tag (one already in use on a bookmark is refused): removed from every pending proposal (those left changing nothing are rejected) and never proposed again |
 | `42 tags: homelab, linux` | Revise the proposal's full tag list, then approve it |
 | `42 title: New title` / `42 description: Text` | Revise, then approve. Empty text keeps the bookmark's current title / description. Several lines for one proposal combine |
 

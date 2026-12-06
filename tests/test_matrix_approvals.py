@@ -627,10 +627,130 @@ async def test_a_revision_that_fails_after_the_check_stops_before_any_decision(e
     a, b = await two_proposals(server)
     approvals = Approvals(fake, store)
     planned = command_messages.plan(
-        commands.parse(f"reject {b}\nno tag software\n{a} title: T"), approvals)
+        commands.parse(f"reject {b}\nno tag gizmos\n{a} title: T"), approvals)
     store.decide(a, "rejected")                        # decided in claude.ai meanwhile
     results = command_messages.apply(planned, datetime.now(timezone.utc), approvals)
     assert [(r["id"], r["outcome"]) for r in results] == [(a, "error")]
     assert "nothing from this message was approved or rejected" in results[0]["note"]
     assert store.get(b)["status"] == "pending" and fake.patches == []
     assert store.rejected_tags() == set()
+
+
+# -- review fixes --
+
+async def test_a_reject_reason_with_numbers_needs_a_colon(env, monkeypatch):
+    server, store, fake, room = env
+    made(monkeypatch, hours=1)
+    a, b = await two_proposals(server)
+    error = await refused(server, store, room.say(f"reject {a} {b}, spam\napprove all"))
+    assert "put a colon before a reason" in error and nothing_written(store, fake, a, b)
+    room.say(f"reject {a} {b}: 3 broken links")
+    out = await call(server, TOOL)
+    assert store.get(a)["status"] == store.get(b)["status"] == "rejected"
+    assert out["post"].startswith(f"#{a} rejected (3 broken links)")
+
+
+async def test_a_tag_already_in_use_cannot_be_banned(env):
+    server, store, fake, room = env
+    a, b = await two_proposals(server)
+    error = await refused(server, store,
+                          room.say(f"approve {b}\nNo tag VIA-REDDIT\napprove {a}"))
+    assert error.startswith('line 2 "') and "via-reddit is an existing tag" in error
+    assert nothing_written(store, fake, a, b)
+    assert store.get(a)["changes"]["tags"]["after"] == ["via-reddit", "software"]
+    assert (await call(server, "get_review_guide"))["rejected_tags"] == []
+    # the claude.ai tool refuses it too
+    assert "existing tag, not a new one" in await call_err(server, "reject_tag",
+                                                           tag="#Via-Reddit")
+    assert store.rejected_tags() == set()
+
+
+async def test_a_huge_proposal_number_is_refused_and_blocks_nothing(env):
+    server, store, fake, room = env
+    a, b = await two_proposals(server)
+    room.say("approve 99999999999999999999", minutes=3)
+    room.say("approve \u0661", minutes=2)
+    room.say(f"approve {a}", minutes=1)
+    out = await call(server, TOOL)
+    assert [m["outcome"] for m in out["messages"]] == ["refused", "refused", "applied"]
+    assert store.get(a)["status"] == "approved" and store.get(b)["status"] == "pending"
+    assert (await call(server, TOOL))["messages"] == []
+
+
+async def test_an_unexpected_error_checking_a_message_refuses_only_that_message(
+        env, monkeypatch):
+    server, store, fake, room = env
+    a, b = await two_proposals(server)
+    real = store.target
+
+    def target(pid):
+        if pid == b:
+            raise OverflowError("boom")
+        return real(pid)
+
+    monkeypatch.setattr(store, "target", target)
+    bad = room.say(f"approve {b}", minutes=2)
+    room.say(f"approve {a}", minutes=1)
+    out = await call(server, TOOL)
+    first, second = out["messages"]
+    assert first["outcome"] == "refused" and "internal error" in first["error"]
+    assert "boom" in first["error"] and "internal error" in out["post"]
+    assert second["outcome"] == "applied" and store.get(a)["status"] == "approved"
+    assert store.message_record(bad)["outcome"] == "refused"
+    assert [m["outcome"] for m in (await call(server, TOOL))["messages"]] == []
+
+
+async def test_an_unexpected_error_while_applying_is_reported_not_swallowed(
+        env, monkeypatch):
+    server, store, fake, room = env
+    a, b = await two_proposals(server)
+    real = store.decide
+
+    def decide(pid, status, note=None):
+        if pid == b:
+            raise RuntimeError("disk full")
+        return real(pid, status, note)
+
+    monkeypatch.setattr(store, "decide", decide)
+    room.say(f"reject {a}\nreject {b}", minutes=2)
+    room.say(f"approve {a}", minutes=1)                # refused: a is rejected by then
+    out = await call(server, TOOL)
+    first, second = out["messages"]
+    assert first["outcome"] == "applied"
+    assert first["results"] == [{"outcome": "failed_partway",
+                                 "note": "RuntimeError: disk full"}]
+    assert out["post"].splitlines()[0] == (
+        f'Failed partway through "reject {a} reject {b}": RuntimeError: disk full. '
+        "Check the pending proposals.")
+    assert second["outcome"] == "refused" and store.get(a)["status"] == "rejected"
+    assert (await call(server, TOOL))["messages"] == []
+
+
+async def test_a_vertical_separator_does_not_start_a_new_command(env, monkeypatch):
+    server, store, fake, room = env
+    made(monkeypatch, hours=1)
+    a, b = await two_proposals(server)
+    room.say(f"{a} title: x\u2028approve all")
+    await call(server, TOOL)
+    assert fake.patches == [(1, {"title": "x\u2028approve all",
+                                 "tag_names": ["via-reddit", "software"]})]
+    assert store.get(b)["status"] == "pending"
+
+
+async def test_a_late_revision_failure_says_which_revisions_were_written(env):
+    from linkding_mcp import command_messages, commands
+    from linkding_mcp.approvals import Approvals
+
+    server, store, fake, room = env
+    a, b, c = await three_proposals(server)
+    approvals = Approvals(fake, store)
+    planned = command_messages.plan(
+        commands.parse(f"{a} title: T\n{c} title: U\n{b} title: V"), approvals)
+    store.decide(c, "rejected")
+    [result] = command_messages.apply(planned, datetime.now(timezone.utc), approvals)
+    assert (result["id"], result["outcome"]) == (c, "error")
+    assert f"#{a} was revised and is still pending" in result["note"]
+    assert f"#{b}" not in result["note"]
+    assert "nothing from this message was approved or rejected" in result["note"]
+    assert store.get(a)["changes"]["title"]["after"] == "T" and fake.patches == []
+    assert "title" not in store.get(b)["changes"]

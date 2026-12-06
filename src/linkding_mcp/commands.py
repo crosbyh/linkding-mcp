@@ -3,12 +3,14 @@
 Pure: message text in, commands or a refusal out; nothing here reads Matrix or
 touches proposals. See GLOSSARY.md (Approval command) and docs/adr/0002.
 
-One command per line, blank lines ignored, verbs case-insensitive, proposal
-numbers written 41 or #41:
+One command per line (lines end at a newline, nothing else), blank lines
+ignored, verbs case-insensitive, proposal numbers written 41 or #41 (ASCII
+digits, at most 9):
 
   approve <n> [<n>…]            approve those proposals
   approve all                   approve every pending proposal
   reject <n> [<n>…] [reason…]   the reason is the text after the numbers
+  reject <n> [<n>…]: <reason>   a reason with a digit or # in it needs the colon
   no tag <tag>                  ban a tag
   <n> tags: <tag>, <tag>…       revise the proposal, then approve it
   <n> title: <text>             (an empty title/description keeps the
@@ -30,8 +32,10 @@ import re
 from collections.abc import Callable
 from dataclasses import dataclass
 
-NUMBER = re.compile(r"#?(\d+)")
-REVISION = re.compile(r"#?(\d+)\s+(tags?|title|description)\s*:(.*)", re.I | re.S)
+# Proposal numbers: ASCII digits only, and few enough to fit the store's integers.
+NUMBER = re.compile(r"#?([0-9]{1,9})")
+REVISION = re.compile(r"(#?[0-9]+)\s+(tags?|title|description)\s*:(.*)", re.I | re.S)
+REASON_NEEDS_COLON = re.compile(r"[0-9#]")
 
 
 @dataclass(frozen=True)
@@ -121,11 +125,19 @@ def _parse_approve(rest: str) -> Approve | ApproveAll:
 
 
 def _parse_reject(rest: str) -> Reject:
-    words = rest.split()
-    ids = _leading_numbers(words)
+    numbers, colon, reason = rest.partition(":")
+    ids = _leading_numbers(numbers.split())
+    if not colon or len(ids) < len(numbers.split()):
+        # No colon closing the numbers: the reason is whatever follows them, and
+        # it can't hold a number, or "reject 1 2, spam" would reject only #1.
+        words = rest.split()
+        ids = _leading_numbers(words)
+        reason = rest.split(None, len(ids))[len(ids)] if len(words) > len(ids) else ""
+        if ids and REASON_NEEDS_COLON.search(reason):
+            raise _Bad("put a colon before a reason that contains numbers, "
+                       "e.g. reject 43 44: 3 broken links")
     if not ids:
         raise _Bad("reject needs at least one proposal number, e.g. reject 43 not a guide")
-    reason = rest.split(None, len(ids))[len(ids)] if len(words) > len(ids) else ""
     reason = reason.strip().lstrip("-–—:").strip()
     return Reject(tuple(dict.fromkeys(ids)), reason or None)
 
@@ -140,6 +152,10 @@ def _parse_no_tag(rest: str) -> NoTag:
 
 
 def _parse_revision(number: str, field: str, text: str) -> Revise:
+    m = NUMBER.fullmatch(number)
+    if not m:
+        raise _Bad(f'"{number}" is not a proposal number')
+    number = m.group(1)
     field = "tags" if field.lower() == "tag" else field.lower()
     if field != "tags":
         return Revise(int(number), field, text.strip())
@@ -173,7 +189,9 @@ def _line_parser(line: str) -> Callable[[], Command] | None:
 def parse(text: str) -> list[Line] | Refusal | None:
     """The commands of a command message, each with its line; a Refusal when one
     of its lines doesn't parse; or None when the message is chat."""
-    lines = [(n, line.strip()) for n, line in enumerate(text.splitlines(), 1)
+    # Only "\n" ends a line: str.splitlines() also splits on U+2028, \x0b, \x0c
+    # and \x85, which would let text inside a title start a new command.
+    lines = [(n, line.strip()) for n, line in enumerate(text.split("\n"), 1)
              if line.strip()]
     if not lines or _line_parser(lines[0][1]) is None:
         return None

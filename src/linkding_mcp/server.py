@@ -645,7 +645,7 @@ def create_server(client: LinkdingClient | None = None,
     def reject_tag(tag: str) -> dict:
         """Turn down a proposed new tag: it is removed from every pending proposal
         and can't be proposed again. Proposals left changing nothing are
-        rejected."""
+        rejected. A tag already in use on a bookmark is refused."""
         return approvals.reject_tag(tag)
 
     # -- approvals from Matrix (docs/adr/0002) --
@@ -666,6 +666,10 @@ def create_server(client: LinkdingClient | None = None,
                                for what in ("revised", "rejected") if r[what]]
                     lines.append(f"tag {r['tag']} banned: "
                                  + (", ".join(effects) or "no pending proposal used it"))
+                    continue
+                if r["outcome"] == command_messages.FAILED_PARTWAY:
+                    lines.append(f'Failed partway through "{_one_line(m["text"])}": '
+                                 f"{r['note']}. Check the pending proposals.")
                     continue
                 if r["outcome"] == command_messages.NOTHING_PENDING:
                     lines.append("approve all: nothing was pending before your message")
@@ -703,9 +707,12 @@ def create_server(client: LinkdingClient | None = None,
           approve 41 42             approve those proposals
           approve all               every pending proposal created before the
                                     message was sent, except ones it rejects
-          reject 43 44 not a guide  reject, with an optional reason
-          no tag gizmos             ban a tag: removed from every pending
-                                    proposal, never proposed again
+          reject 43 44 not a guide  reject, with an optional reason; a reason
+                                    with a number in it goes after a colon
+                                    (reject 43 44: 3 broken links)
+          no tag gizmos             ban a new tag: removed from every pending
+                                    proposal, never proposed again (a tag
+                                    already in use can't be banned)
           42 tags: homelab, linux   revise the proposal (as revise_proposal),
           42 title: New title       then approve it; lines for the same
           42 description: Text      proposal combine
@@ -722,8 +729,9 @@ def create_server(client: LinkdingClient | None = None,
         outcome applied | refused | chat, and `results` or `error`) and `post`.
         Each result is a proposal (id, title, outcome approved | rejected |
         stale | error, and reason / revised / note), a tag ban (outcome
-        tag_banned, tag, revised and rejected ids), or what `approve all` left
-        (nothing_pending; left_pending with the ids created after the message).
+        tag_banned, tag, revised and rejected ids), what `approve all` left
+        (nothing_pending; left_pending with the ids created after the message),
+        or failed_partway when applying broke off (check the pending proposals).
         "Nothing to apply." is a normal result, e.g. after a chat message or a
         second call."""
         if approval_room is None:
@@ -748,8 +756,13 @@ def create_server(client: LinkdingClient | None = None,
                 continue
             entry = {"event_id": m.event_id,
                      "sent_at": m.sent_at.strftime("%Y-%m-%dT%H:%M:%SZ"), "text": m.body}
-            parsed = commands.parse(m.body)
             error = planned = None
+            try:
+                parsed = commands.parse(m.body)
+            except Exception as e:
+                logger.exception("parsing approval message %s", m.event_id)
+                parsed = commands.Refusal(1, _one_line(m.body),
+                                          f"internal error: {type(e).__name__}: {e}")
             if parsed is None:
                 outcome = CHAT
             elif isinstance(parsed, commands.Refusal):
@@ -761,13 +774,26 @@ def create_server(client: LinkdingClient | None = None,
                     outcome = APPLIED
                 except command_messages.Refused as e:
                     outcome, error = REFUSED, str(e)
+                except Exception as e:
+                    # Refused, not raised: an error here would otherwise come
+                    # back on every call and block the owner's later messages.
+                    logger.exception("checking approval message %s", m.event_id)
+                    outcome, error = REFUSED, f"internal error: {type(e).__name__}: {e}"
             # Recorded before anything is written, so a message is applied at
             # most once even if this call dies halfway or two calls overlap.
             if not store.record_message(m.event_id, outcome, error):
                 continue
             entry["outcome"] = outcome
             if planned is not None:
-                entry["results"] = command_messages.apply(planned, m.sent_at, approvals)
+                try:
+                    entry["results"] = command_messages.apply(planned, m.sent_at,
+                                                              approvals)
+                except Exception as e:
+                    # The message is recorded, so it won't be applied again:
+                    # say that it broke off, and go on to the next message.
+                    logger.exception("applying approval message %s", m.event_id)
+                    entry["results"] = [{"outcome": command_messages.FAILED_PARTWAY,
+                                         "note": f"{type(e).__name__}: {e}"}]
             elif outcome == REFUSED:
                 entry["error"] = error
             messages.append(entry)

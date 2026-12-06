@@ -15,7 +15,9 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 
 from .linkding import LinkdingClient, LinkdingError, NotFoundError
-from .proposals import APPROVED, PENDING, REJECTED, STALE, ProposalError, ProposalStore
+from .proposals import (
+    APPROVED, PENDING, REJECTED, STALE, ProposalError, ProposalStore, normalize_tags,
+)
 
 # Result outcomes beyond the proposal statuses approved / rejected / stale.
 NOT_FOUND, NOT_PENDING, ERROR = "not_found", "not_pending", "error"
@@ -113,7 +115,19 @@ class Approvals:
     def _taxonomy(self, taxonomy: Iterable[str] | None) -> Iterable[str]:
         return self.client.taxonomy() if taxonomy is None else taxonomy
 
-    def reject_tag(self, tag: str) -> dict:
+    def reject_tag(self, tag: str, taxonomy: Iterable[str] | None = None) -> dict:
         """Ban a new tag: strip it from every pending proposal, rejecting those
-        left changing nothing. Returns {tag, revised: [ids], rejected: [ids]}."""
+        left changing nothing. Returns {tag, revised: [ids], rejected: [ids]}.
+        Raises ProposalError for a tag already in use (see ``check_reject_tag``)."""
+        self.check_reject_tag(tag, taxonomy)
         return self.store.reject_tag(tag)
+
+    def check_reject_tag(self, tag: str, taxonomy: Iterable[str] | None = None) -> None:
+        """Raise ProposalError when ``tag`` can't be banned: only a new tag can
+        be. Stripping a tag bookmarks already carry from proposals' full tag
+        lists would make approving them remove it from those bookmarks."""
+        tag = (normalize_tags([tag]) or [""])[0]
+        if tag in {t.lower() for t in self._taxonomy(taxonomy)}:
+            raise ProposalError(f"{tag} is an existing tag, not a new one; "
+                                "edit the proposal instead")
+

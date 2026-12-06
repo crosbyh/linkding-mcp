@@ -17,7 +17,7 @@ revisions come first because they are the only step that can refuse, and
 ``plan`` has already run each one dry (``Approvals.check_revise``) against the
 same taxonomy, so a refusal there can only come from a proposal changing between
 the two. If it does, ``apply`` stops before anything is rejected, banned or
-approved.
+approved, and says which revisions it had already written.
 """
 
 from __future__ import annotations
@@ -34,6 +34,7 @@ from .proposals import PENDING, ProposalError
 TAG_BANNED = "tag_banned"            # {tag, revised: [ids], rejected: [ids]}
 NOTHING_PENDING = "nothing_pending"  # approve all found nothing to approve
 LEFT_PENDING = "left_pending"        # {ids}: created after the approve all
+FAILED_PARTWAY = "failed_partway"    # {note}: apply() broke off unexpectedly
 
 
 class Refused(Exception):
@@ -102,12 +103,17 @@ def plan(lines: list[commands.Line], approvals: Approvals) -> Plan:
                     list(c.value) if c.field == "tags" else c.value)
 
     out.bans = list(bans)
-    if out.revisions:
+    if out.revisions or bans:
         try:
             out.taxonomy = list(approvals.client.taxonomy())
         except LinkdingError as e:
-            raise Refused(f"couldn't check the revisions against Linkding ({e}); "
+            raise Refused(f"couldn't check the message against Linkding ({e}); "
                           "send the message again") from e
+    for tag, line in bans.items():
+        try:
+            approvals.check_reject_tag(tag, out.taxonomy)
+        except ProposalError as e:
+            raise refuse(line, str(e)) from None
     for pid, fields in out.revisions.items():
         first = min(revised[pid].values(), key=lambda line: line.no)
         if "tags" in fields:
@@ -144,18 +150,22 @@ def apply(planned: Plan, sent_at: datetime, approvals: Approvals) -> list[dict]:
             out["note"] = r.note
         return out
 
+    written: list[int] = []
     for pid, fields in planned.revisions.items():
         try:
             approvals.revise(pid, taxonomy=planned.taxonomy, **fields)
         except ProposalError as e:  # it changed since plan() checked it
-            return [item(Result(pid, ERROR, note=f"{e}; nothing from this message was "
-                                                 "approved or rejected"))]
+            kept = "".join(f"#{w} was revised and is still pending; " for w in written)
+            return [item(Result(pid, ERROR, note=f"{e}; {kept}nothing from this "
+                                                 "message was approved or rejected"))]
+        written.append(pid)
     results = []
     for pid, reason in planned.rejects.items():
         [r] = approvals.reject([pid], reason)
         results.append(item(r, **({"reason": reason} if reason else {})))
     for tag in planned.bans:
-        results.append({"outcome": TAG_BANNED, **approvals.reject_tag(tag)})
+        results.append({"outcome": TAG_BANNED,
+                        **approvals.reject_tag(tag, planned.taxonomy)})
     ids, newer = list(planned.approve), []
     if planned.approve_all:
         for p in store.list(PENDING, -1)[0]:  # SQLite LIMIT -1: no limit
