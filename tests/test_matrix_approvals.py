@@ -19,6 +19,12 @@ MATRIX_ENV = ("MATRIX_HOMESERVER", "MATRIX_ACCESS_TOKEN", "MATRIX_ACCESS_TOKEN_F
 TOOL = "apply_approval_commands"
 
 
+def plain(post: str) -> str:
+    """The post without its Markdown list markers (one "- " per line)."""
+    return "\n".join(line[2:] if line.startswith("- ") else line
+                     for line in post.split("\n"))
+
+
 class FakeRoom:
     """An approval room holding canned messages. Unlike the real reader it
     returns whatever it is given, so the server's own checks are exercised."""
@@ -69,7 +75,7 @@ async def test_approve_applies_the_proposal_to_linkding(env):
     assert (msg["event_id"], msg["text"], msg["outcome"]) == (eid, f"approve {a}", "applied")
     assert datetime.fromisoformat(msg["sent_at"]).tzinfo is not None
     assert [(r["id"], r["outcome"]) for r in msg["results"]] == [(a, "approved")]
-    assert out["post"] == f"#{a} approved: Reddit - Dive into anything"
+    assert plain(out["post"]) == f"#{a} approved: Reddit - Dive into anything"
 
 
 async def test_several_numbers_hash_form_and_lines(env):
@@ -80,7 +86,7 @@ async def test_several_numbers_hash_form_and_lines(env):
     out = await call(server, TOOL)
     assert [bid for bid, _ in fake.patches] == [1, 2, 3]
     assert [r["id"] for r in out["messages"][0]["results"]] == [a, b, c]
-    assert out["post"].count("approved") == 3
+    assert plain(out["post"]).count("approved") == 3
 
 
 async def test_a_second_call_applies_nothing(env):
@@ -143,8 +149,8 @@ async def test_unknown_number_refuses_the_whole_message(env):
     assert "results" not in msg
     assert fake.patches == []
     assert store.get(a)["status"] == store.get(b)["status"] == "pending"
-    assert out["post"].startswith("Refused") and "no proposal #999" in out["post"]
-    assert "Nothing from this message was applied" in out["post"]
+    assert plain(out["post"]).startswith("Refused") and "no proposal #999" in plain(out["post"])
+    assert "Nothing from this message was applied" in plain(out["post"])
     # reported once, not on every later call
     assert await call(server, TOOL) == {"messages": [], "post": "Nothing to apply."}
 
@@ -179,7 +185,7 @@ async def test_a_refusal_does_not_stop_later_messages(env):
     out = await call(server, TOOL)
     assert [m["outcome"] for m in out["messages"]] == ["refused", "applied"]
     assert store.get(a)["status"] == "approved"
-    assert len(out["post"].splitlines()) == 2
+    assert len(plain(out["post"]).splitlines()) == 2
 
 
 async def test_stale_proposal_is_reported_not_applied(env):
@@ -194,7 +200,7 @@ async def test_stale_proposal_is_reported_not_applied(env):
         [(a, "stale"), (b, "approved")]
     assert [bid for bid, _ in fake.patches] == [2]
     assert store.get(a)["status"] == "stale"
-    stale_line, approved_line = out["post"].splitlines()
+    stale_line, approved_line = plain(out["post"]).splitlines()
     assert stale_line.startswith(f"#{a} stale, skipped") and "changed" in stale_line
     assert approved_line.startswith(f"#{b} approved")
 
@@ -205,7 +211,7 @@ async def test_chat_is_recorded_and_left_out_of_the_post(env):
     eid = room.say(f"what is {a} about? reject 2 maybe")
     out = await call(server, TOOL)
     assert [(m["event_id"], m["outcome"]) for m in out["messages"]] == [(eid, "chat")]
-    assert out["post"] == "Nothing to apply."
+    assert plain(out["post"]) == "Nothing to apply."
     assert fake.patches == [] and store.message_record(eid)["outcome"] == "chat"
     assert (await call(server, TOOL))["messages"] == []
 
@@ -240,7 +246,7 @@ async def test_linkding_failure_is_reported_and_the_proposal_stays_pending(env, 
     monkeypatch.setattr(fake, "edit_bookmark", down)
     out = await call(server, TOOL)
     assert out["messages"][0]["results"][0]["outcome"] == "error"
-    assert "still pending" in out["post"] and "Linkding is down" in out["post"]
+    assert "still pending" in plain(out["post"]) and "Linkding is down" in plain(out["post"])
     assert store.get(a)["status"] == "pending"
 
 
@@ -316,7 +322,7 @@ async def refused(server, store, eid):
     out = await call(server, TOOL)
     [msg] = out["messages"]
     assert msg["outcome"] == "refused" and "results" not in msg
-    assert out["post"].startswith("Refused") and msg["error"] in out["post"]
+    assert plain(out["post"]).startswith("Refused") and msg["error"] in plain(out["post"])
     assert store.message_record(eid)["outcome"] == "refused"
     assert await call(server, TOOL) == {"messages": [], "post": "Nothing to apply."}
     return msg["error"]
@@ -333,7 +339,7 @@ async def test_approve_all_approves_everything_pending(env, monkeypatch):
     assert [(r["id"], r["outcome"]) for r in msg["results"]] == \
         [(a, "approved"), (b, "approved"), (c, "approved")]
     assert [bid for bid, _ in fake.patches] == [1, 2, 3]
-    assert out["post"].splitlines() == [
+    assert plain(out["post"]).splitlines() == [
         f"#{a} approved: Reddit - Dive into anything", f"#{b} approved: B tool",
         f"#{c} approved: C"]
 
@@ -354,7 +360,7 @@ async def test_approve_all_never_covers_a_proposal_created_after_the_message(
     assert store.get(after)["status"] == store.get(same_second)["status"] == "pending"
     assert out["messages"][0]["results"][-1] == {"outcome": "left_pending",
                                                  "ids": [after, same_second]}
-    assert out["post"].splitlines() == [
+    assert plain(out["post"]).splitlines() == [
         f"#{before} approved: Reddit - Dive into anything",
         f"#{after} #{same_second} left pending: created after your message"]
 
@@ -365,7 +371,7 @@ async def test_approve_all_with_nothing_pending_is_a_normal_result(env):
     out = await call(server, TOOL)
     [msg] = out["messages"]
     assert msg["outcome"] == "applied" and msg["results"] == [{"outcome": "nothing_pending"}]
-    assert out["post"] == "approve all: nothing was pending before your message"
+    assert plain(out["post"]) == "approve all: nothing was pending before your message"
     assert store.message_record(eid)["outcome"] == "applied"
     assert (await call(server, TOOL))["messages"] == []
 
@@ -388,7 +394,7 @@ async def test_reject_with_a_reason(env):
     out = await call(server, TOOL)
     assert out["messages"][0]["results"] == [
         {"id": b, "outcome": "rejected", "title": "B tool", "reason": "not a guide"}]
-    assert out["post"] == f"#{b} rejected (not a guide): B tool"
+    assert plain(out["post"]) == f"#{b} rejected (not a guide): B tool"
     assert store.get(b)["status"] == "rejected" and nothing_written(store, fake, a)
     listed = await call(server, "list_proposals", status="rejected")
     assert [p["id"] for p in listed["proposals"]] == [b]
@@ -401,7 +407,7 @@ async def test_reject_several_without_a_reason(env):
     out = await call(server, TOOL)
     assert store.get(a)["status"] == store.get(b)["status"] == "rejected"
     assert fake.patches == []
-    assert out["post"].splitlines() == [f"#{a} rejected: Reddit - Dive into anything",
+    assert plain(out["post"]).splitlines() == [f"#{a} rejected: Reddit - Dive into anything",
                                         f"#{b} rejected: B tool"]
 
 
@@ -415,7 +421,7 @@ async def test_no_tag_bans_the_tag_everywhere(env):
     assert out["messages"][0]["results"] == [
         {"outcome": "tag_banned", "tag": "gizmos", "revised": [mixed],
          "rejected": [only_tag]}]
-    assert out["post"] == f"tag gizmos banned: revised #{mixed}, rejected #{only_tag}"
+    assert plain(out["post"]) == f"tag gizmos banned: revised #{mixed}, rejected #{only_tag}"
     assert store.get(only_tag)["status"] == "rejected"
     left = store.get(mixed)
     assert left["status"] == "pending"
@@ -429,7 +435,7 @@ async def test_no_tag_that_nothing_uses(env):
     server, store, fake, room = env
     room.say("no tag gizmos")
     out = await call(server, TOOL)
-    assert out["post"] == "tag gizmos banned: no pending proposal used it"
+    assert plain(out["post"]) == "tag gizmos banned: no pending proposal used it"
     assert (await call(server, "get_review_guide"))["rejected_tags"] == ["gizmos"]
 
 
@@ -443,7 +449,7 @@ async def test_revising_tags_writes_the_revised_tags_to_linkding(env):
     assert out["messages"][0]["results"] == [
         {"id": a, "outcome": "approved", "title": "Reddit - Dive into anything",
          "revised": ["tags"]}]
-    assert out["post"] == f"#{a} revised, approved: Reddit - Dive into anything"
+    assert plain(out["post"]) == f"#{a} revised, approved: Reddit - Dive into anything"
     assert store.get(a)["status"] == "approved" and store.get(b)["status"] == "pending"
 
 
@@ -458,7 +464,7 @@ async def test_revision_lines_for_one_proposal_combine(env):
                                  "tag_names": ["via-reddit", "macos"]})]
     [result] = out["messages"][0]["results"]
     assert result["revised"] == ["description", "tags", "title"]
-    assert out["post"].count("\n") == 0
+    assert plain(out["post"]).count("\n") == 0
 
 
 async def test_an_empty_title_keeps_the_bookmarks_title(env):
@@ -500,7 +506,7 @@ async def test_a_mixed_message_is_applied_whole(env, monkeypatch):
     assert fake.patches == [
         (4, {"title": "D for Linux", "tag_names": ["software", "linux"]}),
         (1, {"title": "Ice for macOS", "tag_names": ["via-reddit", "software"]})]
-    assert out["post"].splitlines() == [
+    assert plain(out["post"]).splitlines() == [
         f"#{c} rejected (fine as it is): C",
         f"tag gizmos banned: revised #{a}, rejected #{b}",
         f"#{d} revised, approved: D",
@@ -556,7 +562,7 @@ async def test_a_ban_strips_the_tag_from_a_proposal_the_message_revises(env):
     out = await call(server, TOOL)
     assert fake.patches == [(1, {"title": "Ice for macOS",
                                  "tag_names": ["via-reddit", "software"]})]
-    assert out["post"].splitlines() == [
+    assert plain(out["post"]).splitlines() == [
         "tag gizmos banned: no pending proposal used it",
         f"#{a} revised, approved: Reddit - Dive into anything"]
 
@@ -579,7 +585,7 @@ async def test_chat_that_looks_a_bit_like_a_command_is_skipped_silently(env, bod
     eid = room.say(body)
     out = await call(server, TOOL)
     assert [(m["event_id"], m["outcome"]) for m in out["messages"]] == [(eid, "chat")]
-    assert "error" not in out["messages"][0] and out["post"] == "Nothing to apply."
+    assert "error" not in out["messages"][0] and plain(out["post"]) == "Nothing to apply."
     assert nothing_written(store, fake, a, b)
     assert await call(server, TOOL) == {"messages": [], "post": "Nothing to apply."}
 
@@ -591,7 +597,7 @@ async def test_a_stale_revised_proposal_is_reported_not_applied(env):
     room.say(f"{a} title: Ice")
     out = await call(server, TOOL)
     assert fake.patches == [] and store.get(a)["status"] == "stale"
-    assert out["post"].startswith(f"#{a} stale, skipped")
+    assert plain(out["post"]).startswith(f"#{a} stale, skipped")
 
 
 async def test_linkding_down_while_checking_a_revision_refuses_the_message(
@@ -647,7 +653,7 @@ async def test_a_reject_reason_with_numbers_needs_a_colon(env, monkeypatch):
     room.say(f"reject {a} {b}: 3 broken links")
     out = await call(server, TOOL)
     assert store.get(a)["status"] == store.get(b)["status"] == "rejected"
-    assert out["post"].startswith(f"#{a} rejected (3 broken links)")
+    assert plain(out["post"]).startswith(f"#{a} rejected (3 broken links)")
 
 
 async def test_a_tag_already_in_use_cannot_be_banned(env):
@@ -694,7 +700,7 @@ async def test_an_unexpected_error_checking_a_message_refuses_only_that_message(
     out = await call(server, TOOL)
     first, second = out["messages"]
     assert first["outcome"] == "refused" and "internal error" in first["error"]
-    assert "boom" in first["error"] and "internal error" in out["post"]
+    assert "boom" in first["error"] and "internal error" in plain(out["post"])
     assert second["outcome"] == "applied" and store.get(a)["status"] == "approved"
     assert store.message_record(bad)["outcome"] == "refused"
     assert [m["outcome"] for m in (await call(server, TOOL))["messages"]] == []
@@ -719,7 +725,7 @@ async def test_an_unexpected_error_while_applying_is_reported_not_swallowed(
     assert first["outcome"] == "applied"
     assert first["results"] == [{"outcome": "failed_partway",
                                  "note": "RuntimeError: disk full"}]
-    assert out["post"].splitlines()[0] == (
+    assert plain(out["post"]).splitlines()[0] == (
         f'Failed partway through "reject {a} reject {b}": RuntimeError: disk full. '
         "Check the pending proposals.")
     assert second["outcome"] == "refused" and store.get(a)["status"] == "rejected"
@@ -767,3 +773,13 @@ def test_room_id_can_come_from_a_file(env, monkeypatch, tmp_path):
     monkeypatch.setenv("MATRIX_OWNER", OWNER)
     room = build_approval_room()
     assert (room.room_id, room.owner) == ("!r:example.com", OWNER)
+
+
+async def test_post_is_a_markdown_list_so_matrix_clients_dont_render_headings(env):
+    """Hermes posts Markdown: a line starting with "#41" would be a heading."""
+    server, store, fake, room = env
+    a, b = await two_proposals(server)
+    room.say(f"approve {a} {b}")
+    out = await call(server, TOOL)
+    lines = out["post"].split("\n")
+    assert len(lines) == 2 and all(line.startswith("- #") for line in lines)
