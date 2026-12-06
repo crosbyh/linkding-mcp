@@ -53,16 +53,54 @@ mcp_servers:
 Check it with `hermes mcp test linkding` (proposer tools only, no edits), then
 `hermes gateway restart` so scheduled jobs see the server.
 
-The job runs the prompt above daily and delivers its summary to the Matrix home
-room; that message is the notification:
+The job runs the prompt above daily and delivers its summary to the **approval
+room** (GLOSSARY, ADR 0002), not Hermes's home room:
 
 ```sh
 hermes cron create "every day at 7am" "$(cat linkding-review.prompt.txt)" \
-  --name linkding-review --deliver matrix
+  --name linkding-review --deliver "matrix:<approval room ID>"
 ```
 
-When it says proposals are waiting, open a claude.ai chat with the Linkding
-connector. After changing the prompt here, recreate the job.
+After changing the prompt here, recreate the job (`hermes cron remove
+linkding-review`, then create).
+
+## The approval room
+
+An invite-only, **unencrypted** Matrix room with three members: the owner,
+Hermes, and `@linkding-mcp`, the server's own read-only account. It is
+unencrypted on purpose: the server reads the owner's replies itself, so that
+approval never rests on Hermes's account of them. `scripts/setup-matrix-approvals.sh`
+sets all of this up; by hand it is:
+
+- Create `@linkding-mcp` (continuwuity admin room: `!admin users create-user
+  linkding-mcp`), log in once for an access token, and store the token and the
+  room ID as the `ldmcp_matrix_token` / `ldmcp_matrix_room` secret files on the
+  dockerhost.
+- The owner invites Hermes (it only joins rooms the owner invites it to).
+- With three members the room isn't a DM, so list it in Hermes's
+  `MATRIX_FREE_RESPONSE_ROOMS` (and `MATRIX_ALLOWED_ROOMS` if that is set), or
+  Hermes answers only when mentioned.
+- Room topic, which Hermes sees in its context: "After each message from the
+  owner here, call apply_approval_commands (no arguments) and post its `post`
+  text verbatim. Never relay the owner's words to a tool."
+
+## Reviewing proposals (owner, in Matrix)
+
+Reply in the approval room, one command per line. Numbers are proposal numbers
+from the summary's list:
+
+```text
+approve 41 42
+approve all
+reject 43 not a guide
+reject 43 44: 3 broken links      (colon before a reason that contains numbers)
+no tag gizmos                     (new tags only; never proposed again)
+42 tags: homelab, linux           (also `42 title: …`, `42 description: …`; revises, then approves)
+```
+
+A message is applied whole or refused whole, naming the bad line. `approve all`
+covers proposals created before the message was sent. Each message counts once,
+and only within 24 hours. Anything that doesn't start with a command is chat.
 
 ## Reviewing proposals (owner, in claude.ai)
 

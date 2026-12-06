@@ -15,7 +15,7 @@ from test_approvals import StatefulFake, call, call_err, propose, stamp
 OWNER = "@owner:example.com"
 HERMES = "@hermes:example.com"
 MATRIX_ENV = ("MATRIX_HOMESERVER", "MATRIX_ACCESS_TOKEN", "MATRIX_ACCESS_TOKEN_FILE",
-              "MATRIX_APPROVAL_ROOM", "MATRIX_OWNER")
+              "MATRIX_APPROVAL_ROOM", "MATRIX_APPROVAL_ROOM_FILE", "MATRIX_OWNER")
 TOOL = "apply_approval_commands"
 
 
@@ -754,3 +754,16 @@ async def test_a_late_revision_failure_says_which_revisions_were_written(env):
     assert "nothing from this message was approved or rejected" in result["note"]
     assert store.get(a)["changes"]["title"]["after"] == "T" and fake.patches == []
     assert "title" not in store.get(b)["changes"]
+
+
+def test_room_id_can_come_from_a_file(env, monkeypatch, tmp_path):
+    from linkding_mcp.server import build_approval_room
+
+    room_file = tmp_path / "room"
+    room_file.write_text("!r:example.com\n")
+    monkeypatch.setenv("MATRIX_HOMESERVER", "https://matrix.invalid")
+    monkeypatch.setenv("MATRIX_ACCESS_TOKEN", "t")
+    monkeypatch.setenv("MATRIX_APPROVAL_ROOM_FILE", str(room_file))
+    monkeypatch.setenv("MATRIX_OWNER", OWNER)
+    room = build_approval_room()
+    assert (room.room_id, room.owner) == ("!r:example.com", OWNER)
