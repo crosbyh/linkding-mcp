@@ -31,6 +31,10 @@ proposal in a separate chat.
 5. Call pending_digest and end the summary with its text verbatim, unchanged,
    so the owner can reply by proposal number.
 
+The summary is rendered as Markdown in a chat room. Write your own part as a
+few short plain sentences or "- " list items: no headings, no tables, and never
+start a line with "#".
+
 Don't guess. A bookmark you can't classify with confidence is better dismissed
 with a reason than tagged wrongly.
 ```

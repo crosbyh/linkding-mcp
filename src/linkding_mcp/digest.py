@@ -47,9 +47,11 @@ def render(pending: list[dict], new_tags: dict[str, int], limit: int) -> str:
     head += "."
     if new_tags:
         head += " New tags: " + ", ".join(f"{t} ({n})" for t, n in new_tags.items()) + "."
-    lines = [head]
+    # Matrix clients render this as Markdown: a line starting with "#41" becomes
+    # a heading and single newlines run together, so proposals are list items
+    # and the head, list and hint are separate paragraphs.
+    items = []
     for p in shown:
         title = p["bookmark"]["title"] or p["bookmark"]["url"]
-        lines.append(f"#{p['id']} {_short(title)}: {changes_text(p['changes'])}")
-    lines.append(HINT)
-    return "\n".join(lines)
+        items.append(f"- #{p['id']} {_short(title)}: {changes_text(p['changes'])}")
+    return "\n\n".join([head, "\n".join(items), HINT])

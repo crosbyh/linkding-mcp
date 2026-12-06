@@ -67,12 +67,16 @@ async def test_lists_every_pending_proposal_new_tags_first(server):
     desc = await propose(server, match="3", reason="r", tags="software",
                          description="A tool.")
     gizmo = await propose(server, match="4", reason="r", tags="gizmos, misc")
+    # Markdown for Matrix: list items (a line starting "#41" would render as a
+    # heading) and blank lines between the head, the list and the hint.
     assert await digest(server) == "\n".join([
         "4 pending proposals. New tags: gizmos (1), homelab-x (1).",
-        f"#{gizmo} Page 4: +gizmos (new)",
-        f"#{tags} Page 2: +homelab-x (new)",
-        f"#{desc} Page 3: +software -misc · +description",
-        f'#{title} Just a moment...: "Just a moment..." → "Real title"',
+        "",
+        f"- #{gizmo} Page 4: +gizmos (new)",
+        f"- #{tags} Page 2: +homelab-x (new)",
+        f"- #{desc} Page 3: +software -misc · +description",
+        f'- #{title} Just a moment...: "Just a moment..." → "Real title"',
+        "",
         HINT,
     ])
 
@@ -82,8 +86,8 @@ async def test_covers_older_proposals_and_caps_at_limit_with_total(server):
            for i in (3, 4, 5, 6)]
     out = (await digest(server, limit=2)).splitlines()
     assert out[0] == "4 pending proposals, newest 2 shown."
-    assert out[1].startswith(f"#{ids[3]} ") and out[2].startswith(f"#{ids[2]} ")
-    assert out[3:] == [HINT]
+    assert out[2].startswith(f"- #{ids[3]} ") and out[3].startswith(f"- #{ids[2]} ")
+    assert out[4:] == ["", HINT]
 
 
 async def test_decided_proposals_drop_out(server):
@@ -99,8 +103,8 @@ async def test_changed_description_and_long_titles_stay_compact(server, tmp_path
     fake.items[3]["title"] = "x" * 100
     srv = create_server(fake, ProposalStore(tmp_path / "q.db"))
     pid = await propose(srv, match="3", reason="r", description="better")
-    line = (await digest(srv)).splitlines()[1]
-    assert line == f"#{pid} {'x' * 59}…: ~description"
+    line = (await digest(srv)).splitlines()[2]
+    assert line == f"- #{pid} {'x' * 59}…: ~description"
 
 
 @pytest.mark.parametrize("limit", [0, 101])
