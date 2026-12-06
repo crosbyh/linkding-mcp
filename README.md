@@ -101,7 +101,7 @@ testing only.
 | `PROPOSER_TOKEN` | no | Static bearer token (≥32 chars) for a review agent. It gets the **proposer** role: read tools and `propose_changes` only (or `PROPOSER_TOKEN_FILE`) |
 | `MATRIX_HOMESERVER` | for Matrix approvals | Homeserver base URL, e.g. `https://matrix.example.com` |
 | `MATRIX_ACCESS_TOKEN` | for Matrix approvals | Access token of the server's own read-only Matrix account (or `MATRIX_ACCESS_TOKEN_FILE`) |
-| `MATRIX_APPROVAL_ROOM` | for Matrix approvals | Room ID of the unencrypted approval room, e.g. `!abc:example.com` |
+| `MATRIX_APPROVAL_ROOM` / `MATRIX_APPROVAL_ROOM_FILE` | for Matrix approvals | Room ID of the unencrypted approval room, e.g. `!abc:example.com` |
 | `MATRIX_OWNER` | for Matrix approvals | The owner's Matrix ID, e.g. `@you:example.com`. Only this sender's messages can approve. All four `MATRIX_*` settings are needed, or `apply_approval_commands` answers "Matrix approvals not configured" |
 | `HOST` / `PORT` / `MCP_PATH` | no | Bind address (`0.0.0.0`), port (`8000`), path (`/mcp`) |
 | `FASTMCP_HOME` | no | OAuth client-registration storage (`/data` in Docker) |

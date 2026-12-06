@@ -24,7 +24,7 @@ Approvals from Matrix (docs/adr/0002; all four, or the tool reports
 "Matrix approvals not configured"):
   MATRIX_HOMESERVER            homeserver base URL, e.g. https://matrix.example.com
   MATRIX_ACCESS_TOKEN[_FILE]   access token of the server's own read-only account
-  MATRIX_APPROVAL_ROOM         room ID of the approval room (!abc:example.com)
+  MATRIX_APPROVAL_ROOM[_FILE]  room ID of the approval room (!abc:example.com)
   MATRIX_OWNER                 the owner's Matrix ID; only their messages count
 
 HTTP:
@@ -131,9 +131,15 @@ MATRIX_SETTINGS = ("MATRIX_HOMESERVER", "MATRIX_ACCESS_TOKEN", "MATRIX_APPROVAL_
 
 
 def missing_matrix_settings() -> list[str]:
-    return [name for name in MATRIX_SETTINGS
-            if not (env_or_file(name) if name == "MATRIX_ACCESS_TOKEN"
-                    else os.environ.get(name, "").strip())]
+    return [name for name in MATRIX_SETTINGS if not _matrix_setting(name)]
+
+
+def _matrix_setting(name: str) -> str:
+    # The token is a secret; the room ID isn't, but it only exists once the room
+    # is created, so deployments provision it as a file too.
+    if name in ("MATRIX_ACCESS_TOKEN", "MATRIX_APPROVAL_ROOM"):
+        return (env_or_file(name) or "").strip()
+    return os.environ.get(name, "").strip()
 
 
 def build_approval_room() -> matrix.ApprovalRoom | None:
@@ -143,10 +149,7 @@ def build_approval_room() -> matrix.ApprovalRoom | None:
         if len(missing) < len(MATRIX_SETTINGS):
             logger.warning("Matrix approvals are off: %s not set", ", ".join(missing))
         return None
-    return matrix.ApprovalRoom(os.environ["MATRIX_HOMESERVER"].strip(),
-                               env_or_file("MATRIX_ACCESS_TOKEN"),
-                               os.environ["MATRIX_APPROVAL_ROOM"].strip(),
-                               os.environ["MATRIX_OWNER"].strip())
+    return matrix.ApprovalRoom(*(_matrix_setting(name) for name in MATRIX_SETTINGS))
 
 
 # Tools a proposer may call carry this tag; every other tool is approver-only,
