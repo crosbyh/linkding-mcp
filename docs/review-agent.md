@@ -33,7 +33,7 @@ proposal in a separate chat.
 
 The summary is rendered as Markdown in a chat room. Write your own part as a
 few short plain sentences or "- " list items: no headings, no tables, and never
-start a line with "#".
+start a line or list item with "#" (write proposal numbers in bold: **#41**).
 
 Don't guess. A bookmark you can't classify with confidence is better dismissed
 with a reason than tagged wrongly.

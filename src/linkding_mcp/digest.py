@@ -3,6 +3,8 @@ summary, so the owner can decide from Matrix by proposal number (issue #29)."""
 
 from __future__ import annotations
 
+import re
+
 HINT = ("Reply: approve all · approve 41 42 · reject 43 reason · no tag gizmos · "
         "42 tags: a, b")
 MAX_TITLE = 60
@@ -11,6 +13,15 @@ MAX_TITLE = 60
 def _short(text: str, n: int = MAX_TITLE) -> str:
     text = " ".join(text.split())
     return text if len(text) <= n else text[:n - 1] + "…"
+
+
+def list_item(line: str) -> str:
+    """``line`` as a Markdown list item, with a leading proposal number in bold.
+
+    Hermes converts posts with Python-Markdown, which reads "#41 ..." as a
+    heading even without a space and even inside a list item, so a line's text
+    must never start with "#"."""
+    return "- " + re.sub(r"^(#\d+)", r"**\1**", line)
 
 
 def changes_text(changes: dict) -> str:
@@ -47,11 +58,9 @@ def render(pending: list[dict], new_tags: dict[str, int], limit: int) -> str:
     head += "."
     if new_tags:
         head += " New tags: " + ", ".join(f"{t} ({n})" for t, n in new_tags.items()) + "."
-    # Matrix clients render this as Markdown: a line starting with "#41" becomes
-    # a heading and single newlines run together, so proposals are list items
-    # and the head, list and hint are separate paragraphs.
+    # Rendered as Markdown in Matrix: head, list and hint are separate paragraphs.
     items = []
     for p in shown:
         title = p["bookmark"]["title"] or p["bookmark"]["url"]
-        items.append(f"- #{p['id']} {_short(title)}: {changes_text(p['changes'])}")
+        items.append(list_item(f"#{p['id']} {_short(title)}: {changes_text(p['changes'])}"))
     return "\n\n".join([head, "\n".join(items), HINT])

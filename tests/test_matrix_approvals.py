@@ -1,8 +1,10 @@
 """apply_approval_commands: approving from the Matrix approval room (ADR 0002),
 through the MCP tool with a fake approval room and a fake Linkding."""
 
+import re
 from datetime import datetime, timedelta, timezone
 
+import markdown
 import pytest
 
 from linkding_mcp.linkding import LinkdingError
@@ -20,9 +22,8 @@ TOOL = "apply_approval_commands"
 
 
 def plain(post: str) -> str:
-    """The post without its Markdown list markers (one "- " per line)."""
-    return "\n".join(line[2:] if line.startswith("- ") else line
-                     for line in post.split("\n"))
+    """The post without its Markdown: list markers and bold proposal numbers."""
+    return re.sub(r"^- (?:\*\*(#\d+)\*\*)?", r"\1", post, flags=re.M)
 
 
 class FakeRoom:
@@ -776,10 +777,11 @@ def test_room_id_can_come_from_a_file(env, monkeypatch, tmp_path):
 
 
 async def test_post_is_a_markdown_list_so_matrix_clients_dont_render_headings(env):
-    """Hermes posts Markdown: a line starting with "#41" would be a heading."""
+    """Python-Markdown, which Hermes uses, makes "#41" a heading even in a list."""
     server, store, fake, room = env
     a, b = await two_proposals(server)
     room.say(f"approve {a} {b}")
     out = await call(server, TOOL)
-    lines = out["post"].split("\n")
-    assert len(lines) == 2 and all(line.startswith("- #") for line in lines)
+    html = markdown.markdown(out["post"], extensions=["nl2br", "sane_lists"])
+    assert "<h1>" not in html
+    assert html.count("<li><strong>#") == 2

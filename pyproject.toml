@@ -20,7 +20,7 @@ linkding-mcp = "linkding_mcp.server:main"
 Homepage = "https://github.com/crosbyh/linkding-mcp"
 
 [dependency-groups]
-dev = ["pytest>=8", "pytest-asyncio>=0.24"]
+dev = ["markdown>=3.5", "pytest>=8", "pytest-asyncio>=0.24"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/linkding_mcp"]
