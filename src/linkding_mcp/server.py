@@ -693,7 +693,7 @@ def create_server(client: LinkdingClient | None = None,
                 if r.get("note"):
                     line += f" ({r['note']})"
                 lines.append(line)
-        return "\n".join(lines) or "Nothing to apply."
+        return "\n".join(digest.list_item(line) for line in lines) or "Nothing to apply."
 
     @mcp.tool(tags={PROPOSER})
     @_ld_errors
